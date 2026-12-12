@@ -77,7 +77,7 @@ if (cmd === 'bridge') {
 } else if (cmd === 'dev') {
   children.push(run('bridge', process.execPath, [path.join(__dirname, 'src', 'bridge.js')], 'bridge'));
   if (hasHugo()) {
-    children.push(run('hugo', 'hugo', ['server', '-D', '--bind', '127.0.0.1', '--port', String(HUGO_PORT)], 'hugo'));
+    children.push(run('hugo', 'hugo', ['server', '-D', '--noHTTPCache', '--bind', '127.0.0.1', '--port', String(HUGO_PORT)], 'hugo'));
   } else {
     console.log('[devtools] No se detectó config de Hugo; solo bridge.');
   }

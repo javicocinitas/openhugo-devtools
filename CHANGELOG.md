@@ -22,3 +22,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
 ### Mejorado
 - Mensaje claro cuando el puerto del bridge está ocupado (EADDRINUSE) con cómo liberar el puerto o usar `DEVTTOOLS_PORT`.
+
+## [0.1.3] - 2026-12-12
+
+### Corregido
+- `devtools dev` lanza Hugo con `--noHTTPCache` para que el navegador no cachee el CSS en desarrollo.
