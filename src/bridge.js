@@ -209,7 +209,7 @@ function createBridge({ layoutsDir, port = 3000, host = HOST }) {
     }
 
     // Servir el cliente del inspector (para inyectarlo en dev desde baseof)
-    if (req.method === 'GET' && url.pathname === '/visual-inspector.js') {
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/visual-inspector.js') {
       const file = path.join(PUBLIC_DIR, 'visual-inspector.js');
       try {
         const content = fs.readFileSync(file);

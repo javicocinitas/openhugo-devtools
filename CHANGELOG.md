@@ -12,3 +12,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 - Cliente `visual-inspector.js` en Shadow DOM: botón flotante (círculo 24px, verde en modo inspección), panel centrado, resaltado de clases por categoría, edición en vivo, botones Guardar/Deshacer/Copiar, placeholder IA.
 - `cli.js`: `devtools dev` lanza bridge + `hugo server` + `css:watch` (si hay tailwind); `devtools bridge` solo el puente.
 - Tests con `node:test` (`npm test`).
+
+## [0.1.1] - 2026-12-12
+
+### Corregido
+- El endpoint `/visual-inspector.js` acepta también HEAD.

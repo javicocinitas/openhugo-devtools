@@ -1,6 +1,6 @@
 {
   "name": "openhugo-devtools",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Inspector visual quirúrgico para Hugo: edita clases Tailwind en vivo y guarda directo en tus layouts (solo en desarrollo).",
   "license": "MIT",
   "bin": {
