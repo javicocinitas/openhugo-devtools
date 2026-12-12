@@ -2,5 +2,10 @@
   "port": 3000,
   "hugoPort": 1313,
   "layoutsDir": "layouts",
-  "cssWatchCommand": "npm run css:watch"
+  "cssWatchCommand": "npm run css:watch",
+  "ai": {
+    "apiKey": "TU_API_KEY_DE_MISTRAL",
+    "model": "mistral-medium-latest",
+    "baseUrl": "https://api.mistral.ai/v1"
+  }
 }

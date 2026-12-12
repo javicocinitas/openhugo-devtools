@@ -164,3 +164,107 @@ test('sirve el cliente visual-inspector.js', async () => {
   assert.ok(text.includes('visual-inspector'));
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
+
+/* ------------------------------------------------------------------ */
+/* /delete, /save-markdown y /ai (sin key)                             */
+/* ------------------------------------------------------------------ */
+
+async function post(base, pathName, payload) {
+  const res = await fetch(base + pathName, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+test('POST /delete elimina el elemento y preserva {{ }}', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section class="py-16"><h1>Hola</h1><p class="borrable">adiós</p></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/delete', {
+    filePath: 'layouts/index.html',
+    selector: 'section > p',
+    index: 0
+  });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.ok, true);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(!after.includes('borrable'));
+  assert.ok(after.includes('{{ define "main" }}'));
+  assert.ok(after.includes('<h1>Hola</h1>'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /delete aborta si el nodo contiene plantillas {{ }}', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section><div class="caja">{{ .Title }}</div></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const before = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  const r = await post(base, '/delete', {
+    filePath: 'layouts/index.html',
+    selector: 'section > div',
+    index: 0
+  });
+  assert.strictEqual(r.status, 500);
+  assert.strictEqual(r.body.ok, false);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.strictEqual(after, before); // intacto
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save-markdown crea/actualiza un .md de content y bloquea traversal', async () => {
+  const dir = makeProject();
+  fs.mkdirSync(path.join(dir, 'content', 'blog'), { recursive: true });
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/save-markdown', {
+    filePath: 'content/blog/nuevo.md',
+    markdown: '+++\ntitle = "Nuevo"\n+++\n\nHola\n'
+  });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.created, true);
+  assert.ok(fs.existsSync(path.join(dir, 'content', 'blog', 'nuevo.md')));
+  const r2 = await post(base, '/save-markdown', { filePath: '../package.json', markdown: 'x' });
+  assert.strictEqual(r2.status, 400);
+  const r3 = await post(base, '/save-markdown', { filePath: 'content/x.html', markdown: 'x' });
+  assert.strictEqual(r3.status, 400);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /insert-html inserta dentro del elemento (append) y rechaza {{ }}', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(path.join(dir, 'layouts', 'index.html'), '{{ define "main" }}\n<section class="py-16"><h1>Hola</h1></section>\n');
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/insert-html', {
+    filePath: 'layouts/index.html',
+    selector: 'section',
+    index: 0,
+    html: '<p class="mt-4">nuevo</p>',
+    position: 'append'
+  });
+  assert.strictEqual(r.status, 200);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('<p class="mt-4">nuevo</p></section>'));
+  assert.ok(after.includes('{{ define "main" }}'));
+  const bad = await post(base, '/insert-html', {
+    filePath: 'layouts/index.html', selector: 'section', index: 0, html: '<p>{{ .Title }}</p>'
+  });
+  assert.strictEqual(bad.status, 400);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /ai sin API key devuelve 503 con mensaje claro', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir); // sin aiConfig
+  const r = await post(base, '/ai', { instruction: 'crea una sección' });
+  assert.strictEqual(r.status, 503);
+  assert.strictEqual(r.body.ok, false);
+  assert.ok(r.body.error.includes('API key'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});

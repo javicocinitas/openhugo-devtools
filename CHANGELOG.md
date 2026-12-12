@@ -2,6 +2,19 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.2.0] - 2026-12-12
+
+### Añadido
+- **Asistente IA en el panel (Mistral vía proxy)**: `POST /ai` recibe la instrucción del usuario + el elemento seleccionado (archivo/selector/índice) + el `.md` de contenido asociado, y llama a `https://api.mistral.ai/v1/chat/completions` pidiendo una propuesta en JSON (`insert`/`delete`/`classes`/`markdown`/`reply`). La API key se lee solo en el puente desde `devtools.config.json` (`ai.apiKey`, en `.gitignore`) o `MISTRAL_API_KEY`; nunca viaja al cliente. Modelo por defecto `mistral-medium-latest`, configurable.
+- Nuevos endpoints para aplicar propuestas con las guardas de siempre (splice por offsets + `count({{)` idéntico + anti-traversal):
+  - `POST /insert-html` — inserta HTML en un layout (`position`: before/after/prepend/append); rechaza HTML con `{{ }}`.
+  - `POST /delete` — elimina el elemento localizado (rango startOffset..endOffset).
+  - `POST /save-markdown` — crea/actualiza un `.md` dentro de `content/`.
+- Panel: sección "✨ IA" — muestra el target (layout + selector + md asociado), envía la instrucción, muestra la propuesta JSON y permite **Previsualizar en vivo → Aplicar → Descartar**.
+- `GET /health` incluye `ai: true/false` según haya key configurada.
+- `devtools.config.example.json` documenta el bloque `ai`.
+- Tests: 5 nuevos (13 en total): delete con/plantilla, save-markdown (creación + traversal), insert-html, /ai sin key → 503.
+
 ## [0.1.0] - 2026-12-12
 
 ### Añadido
