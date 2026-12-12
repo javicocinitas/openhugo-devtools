@@ -242,11 +242,17 @@ module.exports = { createBridge };
 
 if (require.main === module) {
   const projectRoot = process.cwd();
+  const port = Number(process.env.DEVTOOLS_PORT || 3000);
   createBridge({
     layoutsDir: path.join(projectRoot, 'layouts'),
-    port: Number(process.env.DEVTOOLS_PORT || 3000)
+    port
   }).catch(err => {
-    console.error('[devtools-bridge] Error del servidor:', err.message);
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[devtools-bridge] Puerto ${port} ocupado. Hay otro proceso escuchando ahí.`);
+      console.error('  Solución: mátalo con `lsof -ti :' + port + ' | xargs kill` o usa otro puerto: DEVTTOOLS_PORT=3001 devtools dev');
+    } else {
+      console.error('[devtools-bridge] Error del servidor:', err.message);
+    }
     process.exit(1);
   });
 }
