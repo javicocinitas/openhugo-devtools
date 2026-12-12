@@ -1,13 +1,18 @@
 /**
- * editor-bridge.js — Puente local entre el Inspector Visual y los archivos de Hugo.
+ * bridge.js — openhugo-devtools
  *
- * Servidor HTTP puro en Node.js (sin Express) en el puerto 3000.
- * Endpoint POST /save: recibe { filePath, selector, index, newClasses }.
+ * Puente local entre el Inspector Visual y los archivos de Hugo.
+ * POST /save: { filePath, selector, index, newClasses, matchCount? }
  *
  * Estrategia QUIRÚRGICA: localiza el elemento con cheerio + sourceCodeLocationInfo
- * (offsets de parse5) y reemplaza SOLO el atributo class dentro del texto
- * original. El resto del archivo queda byte-idéntico: las plantillas Hugo
- * {{ ... }} nunca se tocan.
+ * (offsets de parse5) y reemplaza SOLO el atributo class en el texto original.
+ *
+ * Fallbacks:
+ *  - Si el selector exacto no existe (p. ej. article:nth-child(3) dentro de un
+ *    {{ range }} que en el archivo es una sola plantilla), se reintenta
+ *    colapsando los :nth-child(n>1).
+ *  - Si el archivo indicado no lo contiene, se busca en TODO layouts/**
+ *    (partials incluidos) y se edita el primer archivo que lo tenga.
  */
 
 const http = require('http');
@@ -29,7 +34,7 @@ function sendJson(res, status, payload) {
     'Content-Length': Buffer.byteLength(body),
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'Content-Type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS'
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
   });
   res.end(body);
 }
@@ -43,10 +48,6 @@ function readBody(req) {
   });
 }
 
-/**
- * Resuelve la ruta del archivo destino de forma segura (dentro de layouts/).
- * Acepta "layouts/index.html" o "index.html".
- */
 function resolveLayoutFile(filePath, layoutsDir) {
   let rel = filePath.replace(/^[/\\]+/, '');
   if (rel.startsWith('layouts/')) rel = rel.slice('layouts/'.length);
@@ -58,6 +59,75 @@ function resolveLayoutFile(filePath, layoutsDir) {
     return null;
   }
   return candidate;
+}
+
+/** Lista recursiva de archivos .html dentro de layoutsDir */
+function listLayoutFiles(layoutsDir) {
+  const out = [];
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.html')) out.push(full);
+    }
+  })(layoutsDir);
+  return out.sort();
+}
+
+/**
+ * Variantes del selector para localizar la PLANTILLA cuando el DOM tiene
+ * repeticiones por {{ range }}: primero el exacto, luego sin nth-child>1,
+ * luego todo nth-child → (1).
+ */
+function selectorVariants(selector) {
+  const variants = [selector];
+  const noBigNth = selector.replace(/:nth-child\(([2-9]\d*)\)/g, '');
+  if (noBigNth !== selector) variants.push(noBigNth);
+  const allFirst = selector.replace(/:nth-child\(\d+\)/g, ':nth-child(1)');
+  if (allFirst !== selector && !variants.includes(allFirst)) variants.push(allFirst);
+  const noNth = selector.replace(/:nth-child\(\d+\)/g, '');
+  if (!variants.includes(noNth)) variants.push(noNth);
+  return variants;
+}
+
+/** Localiza el nodo en un HTML dado probando variantes del selector. */
+function locateInHtml(html, selector, index) {
+  const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
+  for (const variant of selectorVariants(selector)) {
+    let $t;
+    try { $t = $(variant).eq(index); } catch { continue; }
+    if ($t.length > 0) {
+      const node = $t.get(0);
+      if (node.sourceCodeLocation && node.sourceCodeLocation.startTag) {
+        return { node, usedSelector: variant };
+      }
+    }
+  }
+  return null;
+}
+
+/** Caso especial <body>/<html>: regex sobre el texto (parse5 no crea nodo en modo fragmento). */
+function spliceRootTag(html, tag, classAttr) {
+  const tagRe = new RegExp('<(' + tag + ')\\b[^>]*>', 'i');
+  const m = html.match(tagRe);
+  if (!m) return null;
+  const tagStr = m[0];
+  const classRe = /class\s*=\s*("[^"]*"|'[^']*')/i;
+  const newTag = classRe.test(tagStr)
+    ? tagStr.replace(classRe, classAttr)
+    : tagStr.replace(/>$/, ' ' + classAttr + '>');
+  return html.slice(0, m.index) + newTag + html.slice(m.index + tagStr.length);
+}
+
+/** Aplica el splice del atributo class sobre el texto original usando offsets. */
+function spliceClassAttr(html, node, classAttr) {
+  const loc = node.sourceCodeLocation;
+  const classLoc = loc.attrs && loc.attrs.class;
+  if (classLoc) {
+    return html.slice(0, classLoc.startOffset) + classAttr + html.slice(classLoc.endOffset);
+  }
+  const insertAt = loc.startTag.startOffset + 1 + node.tagName.length;
+  return html.slice(0, insertAt) + ' ' + classAttr + html.slice(insertAt);
 }
 
 /* ------------------------------------------------------------------ */
@@ -73,6 +143,7 @@ async function handleSave(req, res, layoutsDir) {
   }
 
   const { filePath, selector, index, newClasses } = body;
+  const matchCount = Number(body.matchCount || 1);
 
   if (!filePath || typeof selector !== 'string' || index === undefined || typeof newClasses !== 'string') {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, selector, index, newClasses' });
@@ -83,98 +154,63 @@ async function handleSave(req, res, layoutsDir) {
     return sendJson(res, 404, { ok: false, error: `Archivo de layout no encontrado: ${filePath}` });
   }
 
-  let html;
-  try {
-    html = fs.readFileSync(absPath, 'utf8');
-  } catch (err) {
-    return sendJson(res, 500, { ok: false, error: `No se pudo leer el archivo: ${err.message}` });
-  }
-
-  // Si el selector empieza con "main" (viene de baseof.html), quitar ese segmento
-  // cuando el archivo destino es un layout de contenido.
+  // "main > ..." solo si el archivo destino es un layout de contenido
   const cleanSelector = selector.replace(/^main(:nth-child\(\d+\))?\s*>\s*/, '');
 
   const safeClasses = newClasses.trim().replace(/"/g, '&quot;');
   const classAttr = 'class="' + safeClasses + '"';
-
-  let output;
-
-  if (cleanSelector === 'body' || cleanSelector === 'html') {
-    // Caso especial: en modo fragmento parse5 no crea nodo <body>/<html>.
-    // Localizar el tag raíz con regex y reemplazar/insertar su class en el texto.
-    const tagRe = new RegExp('<(' + cleanSelector + ')\\b[^>]*>', 'i');
-    const m = html.match(tagRe);
-    if (!m) {
-      return sendJson(res, 404, { ok: false, error: `No se encontró <${cleanSelector}> en ${filePath}` });
-    }
-    const tagStr = m[0];
-    const classRe = /class\s*=\s*("[^"]*"|'[^']*')/i;
-    let newTag;
-    if (classRe.test(tagStr)) {
-      newTag = tagStr.replace(classRe, classAttr);
-    } else {
-      newTag = tagStr.replace(/>$/, ' ' + classAttr + '>');
-    }
-    output = html.slice(0, m.index) + newTag + html.slice(m.index + tagStr.length);
-  } else {
-    let $;
-    try {
-      // modo fragmento + sourceCodeLocationInfo (offsets de parse5)
-      $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
-    } catch (err) {
-      return sendJson(res, 500, { ok: false, error: `Error parseando con cheerio: ${err.message}` });
-    }
-
-    let $target;
-    try {
-      $target = $(cleanSelector).eq(index);
-    } catch (err) {
-      return sendJson(res, 400, { ok: false, error: `Selector inválido: ${err.message}` });
-    }
-
-    if ($target.length === 0) {
-      return sendJson(res, 404, {
-        ok: false,
-        error: `No se encontró el elemento: ${selector}[${index}]`
-      });
-    }
-
-    const node = $target.get(0);
-    const loc = node.sourceCodeLocation;
-
-    if (!loc || !loc.startTag) {
-      return sendJson(res, 500, { ok: false, error: 'No se obtuvo la posición del elemento en el archivo' });
-    }
-
-    // Reemplazo quirúrgico del atributo class dentro del TEXTO ORIGINAL
-    const classLoc = loc.attrs && loc.attrs.class;
-    if (classLoc) {
-      output = html.slice(0, classLoc.startOffset) + classAttr + html.slice(classLoc.endOffset);
-    } else {
-      const insertAt = loc.startTag.startOffset + 1 + node.tagName.length;
-      output = html.slice(0, insertAt) + ' ' + classAttr + html.slice(insertAt);
-    }
-  }
-
-  // Guardas de seguridad (con splice no deberían fallar nunca)
   const countTemplates = (s) => (s.match(/\{\{/g) || []).length;
-  if (countTemplates(output) !== countTemplates(html)) {
-    return sendJson(res, 500, { ok: false, error: 'Abortado: cambiaría las plantillas Hugo. Archivo no modificado.' });
+
+  // 1) archivo pedido primero, luego el resto de layouts/ (partials incluidos)
+  const candidates = [absPath, ...listLayoutFiles(layoutsDir).filter(f => f !== absPath)];
+
+  for (const file of candidates) {
+    let html;
+    try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
+
+    let output = null;
+    let usedSelector = null;
+
+    if (cleanSelector === 'body' || cleanSelector === 'html') {
+      output = spliceRootTag(html, cleanSelector, classAttr);
+      if (output !== null) usedSelector = cleanSelector;
+    } else {
+      const found = locateInHtml(html, cleanSelector, index);
+      if (found) {
+        output = spliceClassAttr(html, found.node, classAttr);
+        usedSelector = found.usedSelector;
+      }
+    }
+
+    if (output === null) continue;
+
+    // Guardas: las plantillas Hugo no deben tocarse
+    if (countTemplates(output) !== countTemplates(html)) {
+      return sendJson(res, 500, { ok: false, error: 'Abortado: cambiaría las plantillas Hugo. Archivo no modificado.' });
+    }
+
+    try {
+      fs.writeFileSync(file, output, 'utf8');
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: `No se pudo escribir el archivo: ${err.message}` });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      file: path.relative(layoutsDir, file).split(path.sep).join('/'),
+      requestedFile: filePath,
+      selector: usedSelector,
+      matchCount,
+      newClasses,
+      message: matchCount > 1
+        ? `Clase actualizada (afecta a ${matchCount} elementos de la página)`
+        : 'Clase actualizada y guardada en disco'
+    });
   }
 
-  try {
-    fs.writeFileSync(absPath, output, 'utf8');
-  } catch (err) {
-    return sendJson(res, 500, { ok: false, error: `No se pudo escribir el archivo: ${err.message}` });
-  }
-
-  return sendJson(res, 200, {
-    ok: true,
-    file: filePath,
-    selector,
-    index,
-    newClasses,
-    message: 'Clase actualizada y guardada en disco'
+  return sendJson(res, 404, {
+    ok: false,
+    error: `No se encontró el elemento: ${selector}[${index}] en ningún layout`
   });
 }
 
@@ -183,8 +219,6 @@ async function handleSave(req, res, layoutsDir) {
 /* ------------------------------------------------------------------ */
 
 function createBridge({ layoutsDir, port = 3000, host = HOST }) {
-  const LAYOUTS_DIR = layoutsDir;
-
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${host}:${port}`);
 
@@ -200,7 +234,7 @@ function createBridge({ layoutsDir, port = 3000, host = HOST }) {
     }
 
     if (req.method === 'POST' && url.pathname === '/save') {
-      await handleSave(req, res, LAYOUTS_DIR);
+      await handleSave(req, res, layoutsDir);
       return;
     }
 
@@ -208,7 +242,6 @@ function createBridge({ layoutsDir, port = 3000, host = HOST }) {
       return sendJson(res, 200, { ok: true, service: 'openhugo-devtools-bridge', port });
     }
 
-    // Servir el cliente del inspector (para inyectarlo en dev desde baseof)
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/visual-inspector.js') {
       const file = path.join(PUBLIC_DIR, 'visual-inspector.js');
       try {
@@ -218,7 +251,7 @@ function createBridge({ layoutsDir, port = 3000, host = HOST }) {
           'Access-Control-Allow-Origin': '*',
           'Content-Length': content.length
         });
-        res.end(content);
+        res.end(req.method === 'HEAD' ? undefined : content);
       } catch (err) {
         sendJson(res, 500, { ok: false, error: 'Cliente no encontrado' });
       }
@@ -232,13 +265,13 @@ function createBridge({ layoutsDir, port = 3000, host = HOST }) {
     server.on('error', reject);
     server.listen(port, host, () => {
       console.log(`[devtools-bridge] Escuchando en http://${host}:${port}`);
-      console.log(`[devtools-bridge] Directorio de layouts: ${LAYOUTS_DIR}`);
+      console.log(`[devtools-bridge] Directorio de layouts: ${layoutsDir}`);
       resolve(server);
     });
   });
 }
 
-module.exports = { createBridge };
+module.exports = { createBridge, selectorVariants, locateInHtml };
 
 if (require.main === module) {
   const projectRoot = process.cwd();

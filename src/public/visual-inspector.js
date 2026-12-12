@@ -38,6 +38,7 @@
   let currentFilePath = '';
   let currentSelector = '';
   let currentIndex = 0;
+  let currentMatchCount = 1;
 
   /* ------------------------------------------------------------------ */
   /* Utilidades                                                         */
@@ -205,6 +206,7 @@
       <div class="vi-body">
         <div class="vi-plain" id="vi-file">layouts/_default/single.html</div>
         <div class="vi-plain" id="vi-hierarchy">body &gt; ...</div>
+        <div class="vi-plain" id="vi-count" style="color:#2563eb; font-weight:600;"></div>
         <div class="vi-code-wrap">
           <pre class="vi-highlight" id="vi-highlight" aria-hidden="true"></pre>
           <textarea class="vi-textarea" id="vi-classes" spellcheck="false"></textarea>
@@ -227,6 +229,7 @@
     const panelEl = $('#' + PANEL_ID);
     const fileEl = $('#vi-file');
     const hierEl = $('#vi-hierarchy');
+    const countEl = $('#vi-count');
     const textarea = $('#vi-classes');
     const highlightEl = $('#vi-highlight');
     const btnUndo = $('#vi-undo');
@@ -336,6 +339,13 @@
 
       fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
       hierEl.textContent = getHierarchy(el);
+      // ¿Cuántas instancias hay en el DOM? (p. ej. dentro de un {{ range }})
+      let matchCount = 1;
+      try { matchCount = document.querySelectorAll(currentSelector).length || 1; } catch { /* selector inválido en DOM */ }
+      currentMatchCount = matchCount;
+      countEl.textContent = matchCount > 1
+        ? '⚠ este cambio afecta a ' + matchCount + ' elementos de la página (plantilla compartida)'
+        : '';
       textarea.value = originalClasses;
       syncHighlight();
       textarea.focus();
@@ -380,6 +390,7 @@
             filePath: currentFilePath,
             selector: currentSelector,
             index: currentIndex,
+            matchCount: currentMatchCount,
             newClasses: newClasses
           })
         });

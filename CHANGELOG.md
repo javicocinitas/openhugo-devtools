@@ -27,3 +27,11 @@ Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
 ### Corregido
 - `devtools dev` lanza Hugo con `--noHTTPCache` para que el navegador no cachee el CSS en desarrollo.
+
+## [0.1.4] - 2026-12-12
+
+### Añadido
+- Fallback del selector: si el elemento no existe en el archivo (p. ej. `article:nth-child(3)` dentro de un `{{ range }}` con plantilla única), se reintenta colapsando los `:nth-child(n>1)` → se edita la plantilla compartida.
+- Búsqueda global: si el archivo destino no contiene el selector, se busca en todo `layouts/**` (partials incluidos) y se edita el archivo real.
+- El cliente envía `matchCount` y el panel avisa "afecta a N elementos" cuando la plantilla se comparte.
+- Tests nuevos para ambos casos.

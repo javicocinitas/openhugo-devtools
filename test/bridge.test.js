@@ -41,7 +41,7 @@ test('health responde ok', async () => {
   const res = await fetch(base + '/health');
   const body = await res.json();
   assert.strictEqual(body.ok, true);
-  server.close();
+  server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
 test('save actualiza solo el atributo class y preserva {{ }}', async () => {
@@ -63,7 +63,7 @@ test('save actualiza solo el atributo class y preserva {{ }}', async () => {
   assert.ok(after.includes('<main class="container-max nuevo">'));
   assert.ok(after.includes('{{ if hugo.IsServer }}')); // plantillas intactas
   assert.strictEqual((after.match(/\{\{/g) || []).length, (original.match(/\{\{/g) || []).length);
-  server.close();
+  server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
 test('save en body (regex) funciona', async () => {
@@ -78,10 +78,10 @@ test('save en body (regex) funciona', async () => {
   assert.strictEqual(r.body.ok, true);
   const after = fs.readFileSync(path.join(dir, 'layouts/_default/baseof.html'), 'utf8');
   assert.ok(after.includes('<body class="bg-sky-50">'));
-  server.close();
+  server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('selector inválido devuelve 400 y no tumba el server', async () => {
+test('selector inválido devuelve 404 y no tumba el server', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
   const r = await postSave(base, {
@@ -90,10 +90,11 @@ test('selector inválido devuelve 400 y no tumba el server', async () => {
     index: 0,
     newClasses: 'x'
   });
-  assert.strictEqual(r.status, 400);
+  assert.strictEqual(r.status, 404);
+  assert.strictEqual(r.body.ok, false);
   const health = await (await fetch(base + '/health')).json();
   assert.strictEqual(health.ok, true);
-  server.close();
+  server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
 test('path traversal bloqueado', async () => {
@@ -106,7 +107,52 @@ test('path traversal bloqueado', async () => {
     newClasses: 'x'
   });
   assert.strictEqual(r.status, 404);
-  server.close();
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('fallback: selector con nth-child(3) dentro de plantilla única (range) edita la plantilla', async () => {
+  const dir = makeProject();
+  // simula un {{ range }}: en el archivo SOLO hay una plantilla article
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ range .Pages }}\n<article class="card"><div class="card-body">x</div></article>\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  // en el DOM habría 3 artículos; el selector apunta al tercero
+  const r = await postSave(base, {
+    filePath: 'layouts/index.html',
+    selector: 'main > article:nth-child(3) > div',
+    index: 0,
+    matchCount: 3,
+    newClasses: 'card-body editado'
+  });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.ok, true);
+  assert.strictEqual(r.body.matchCount, 3);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('class="card-body editado"'));
+  assert.ok(after.includes('{{ range .Pages }}')); // plantilla intacta
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('búsqueda global: encuentra el selector en un partial aunque filePath apunte a otro archivo', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'partials', 'card.html'),
+    '<article class="card"><div class="card-body">x</div></article>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await postSave(base, {
+    filePath: 'layouts/index.html',           // archivo "equivocado" a propósito
+    selector: 'article.card > div.card-body',
+    index: 0,
+    newClasses: 'card-body global'
+  });
+  assert.strictEqual(r.body.ok, true);
+  assert.strictEqual(r.body.file, 'partials/card.html'); // edited el partial real
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'partials', 'card.html'), 'utf8');
+  assert.ok(after.includes('class="card-body global"'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
 test('sirve el cliente visual-inspector.js', async () => {
@@ -116,5 +162,5 @@ test('sirve el cliente visual-inspector.js', async () => {
   assert.strictEqual(res.status, 200);
   const text = await res.text();
   assert.ok(text.includes('visual-inspector'));
-  server.close();
+  server.closeAllConnections && server.closeAllConnections(); server.close();
 });
