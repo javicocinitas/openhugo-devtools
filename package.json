@@ -1,0 +1,19 @@
+{
+  "name": "openhugo-devtools",
+  "version": "0.1.0",
+  "description": "Inspector visual quirúrgico para Hugo: edita clases Tailwind en vivo y guarda directo en tus layouts (solo en desarrollo).",
+  "license": "MIT",
+  "bin": {
+    "devtools": "./cli.js"
+  },
+  "main": "src/bridge.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cheerio": "1.0.0-rc.12"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
