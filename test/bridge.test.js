@@ -199,21 +199,42 @@ test('POST /delete elimina el elemento y preserva {{ }}', async () => {
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('POST /delete aborta si el nodo contiene plantillas {{ }}', async () => {
+test('POST /delete permite borrar un nodo con {{ .Content }} (plantillas balanceadas)', async () => {
   const dir = makeProject();
   fs.writeFileSync(
     path.join(dir, 'layouts', 'index.html'),
-    '{{ define "main" }}\n<section><div class="caja">{{ .Title }}</div></section>\n'
+    '{{ define "main" }}\n<section class="hero"><h1>{{ .Title }}</h1></section>\n<section class="prose">{{ .Content }}</section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/delete', {
+    filePath: 'layouts/index.html',
+    selector: 'section:nth-child(2)',
+    index: 0
+  });
+  assert.strictEqual(r.status, 200);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(!after.includes('{{ .Content }}'));
+  assert.ok(after.includes('{{ define "main" }}'));
+  assert.ok(after.includes('{{ .Title }}'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /delete aborta si el nodo deja plantillas de bloque desbalanceadas', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section class="caja">{{ if .X }}<p>hola</p></section>{{ end }}\n'
   );
   const { server, base } = await startBridge(dir);
   const before = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
   const r = await post(base, '/delete', {
     filePath: 'layouts/index.html',
-    selector: 'section > div',
+    selector: 'section',
     index: 0
   });
   assert.strictEqual(r.status, 500);
   assert.strictEqual(r.body.ok, false);
+  assert.ok(r.body.error.includes('desbalanceadas'));
   const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
   assert.strictEqual(after, before); // intacto
   server.closeAllConnections && server.closeAllConnections(); server.close();

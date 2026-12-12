@@ -321,13 +321,29 @@ async function handleDelete(req, res, layoutsDir) {
   const target = findLayoutTarget(layoutsDir, filePath, selector, index);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
 
-  const output = deleteNode(target.html, target.node);
-  if (output === null) {
+  // Guarda específica de /delete: se puede borrar un nodo que contenga {{ ... }}
+  // (p. ej. {{ .Content }}), pero NO si al quitarlo quedarían plantillas de bloque
+  // desbalanceadas ({{ if }}/{{ range }} sin su {{ end }} dentro del nodo).
+  const loc = target.node.sourceCodeLocation;
+  if (!loc || loc.startOffset == null || loc.endOffset == null) {
     return sendJson(res, 500, { ok: false, error: 'No hay offsets para borrar ese elemento' });
   }
+  const removed = target.html.slice(loc.startOffset, loc.endOffset);
+  const openers = (removed.match(/\{\{\s*(if|range|with|block|define|partial)\b/g) || []).length;
+  const closers = (removed.match(/\{\{\s*end\s*\}\}/g) || []).length;
+  if (openers !== closers) {
+    return sendJson(res, 500, {
+      ok: false,
+      error: 'Ese elemento contiene plantillas Hugo de bloque ({{ if }}/{{ range }}…) que quedarían desbalanceadas al borrarlo. No se ha tocado el archivo. Prueba a borrar el contenido interior o edita el .md asociado.'
+    });
+  }
 
-  const written = writeGuarded(target.file, target.html, output);
-  if (!written.ok) return sendJson(res, written.status, { ok: false, error: written.error });
+  const output = deleteNode(target.html, target.node);
+  try {
+    fs.writeFileSync(target.file, output, 'utf8');
+  } catch (err) {
+    return sendJson(res, 500, { ok: false, error: `No se pudo escribir el archivo: ${err.message}` });
+  }
 
   return sendJson(res, 200, {
     ok: true,
@@ -430,7 +446,8 @@ const AI_SYSTEM_PROMPT = [
   '- Editar o crear un archivo Markdown de contenido: {"action":"markdown","filePath":"content/...","markdown":"..."} (contenido COMPLETO del archivo, frontmatter incluido)',
   '- Solo responder (no hay cambio que aplicar): {"action":"reply","message":"..."}',
   'Reglas: usa clases Tailwind v4 y las utilidades del proyecto (btn, btn-primary, btn-secondary, btn-ghost, btn-sm, btn-md, btn-lg, card, card-body, badge, badge-primary, badge-neutral, badge-accent, container-max, section-py).',
-  'NUNCA incluyas plantillas Hugo {{ }} dentro del html insertado. filePath/selector deben ser exactamente los del contexto. Textos en español. HTML compacto.'
+  'NUNCA incluyas plantillas Hugo {{ }} dentro del html insertado. filePath/selector deben ser exactamente los del contexto. Textos en español. HTML compacto.',
+  'Al proponer "delete": el elemento puede contener {{ .Content }} o bucles {{ range }}…; el puente permite borrarlo si las plantillas de bloque quedan balanceadas. Si la instrucción pide quitar un texto que vive en el .md (frontmatter o cuerpo), usa "markdown" en vez de borrar el bloque del layout.'
 ].join('\n');
 
 function aiUserPrompt(body, layoutExcerpt, contentMd) {

@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-12 — /delete usa guarda de "plantillas balanceadas", no de "count({{) igual"
+- **Decisión:** al borrar un nodo se permite eliminar `{{ ... }}` que contenga (p. ej. `{{ .Content }}`); solo se bloquea si dentro del nodo hay aperturas de bloque (`{{ if }}`/`{{ range }}`/`{{ with }}`…) sin su `{{ end }}` correspondiente, porque eso rompería la plantilla.
+- **Motivo:** la guarda estricta de `count({{)` impedía borrar secciones legítimas que imprimen contenido (la home con `{{ .Content }}` daba error al intentar "elimina esta sección").
+- **Consecuencia:** `/save` y `/insert-html` mantienen la guarda estricta; `/delete` usa balance de bloques. El prompt de la IA incluye la regla para que proponga `markdown` cuando el texto a quitar vive en el `.md`.
+
 ## 2026-12-12 — La IA nunca escribe directo: propone → el usuario previsualiza → aplica con guardas
 - **Decisión:** `POST /ai` solo devuelve una propuesta JSON; la escritura ocurre por los endpoints quirúrgicos existentes (`/insert-html`, `/delete`, `/save`, `/save-markdown`) solo tras confirmación del usuario, con previsualización en vivo opcional.
 - **Motivo:** un LLM puede equivocarse en el HTML; el splice por offsets + la guarda `count({{)` + el anti-traversal garantizan que un error de la IA no corrompa los layouts. El humano queda en el bucle.
