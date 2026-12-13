@@ -57,7 +57,15 @@ npx devtools dev                   # bridge + hugo server + css watch (si hay ta
 npx devtools bridge
 ```
 
-Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para editar sus clases. **Guardar** escribe en el `layouts/` correspondiente.
+Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para abrir el panel.
+
+## Panel: tres pestañas
+
+- **Estilo** (se abre siempre al seleccionar un elemento): jerarquía completa + editor de clases + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
+- **＋ Bloque**: Emmet para bloques nuevos (ver abajo).
+- **✎ Textos**: abre el editor de `content/` con el `.md` de la página actual.
+
+Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section.card`, `h1#hero`) y botón **⧉ Copiar ref**, que copia un JSON con `{ url, filePath, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente.
 
 ## Bloques nuevos con Emmet
 

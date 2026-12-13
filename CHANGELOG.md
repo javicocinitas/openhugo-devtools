@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.6.0] - 2026-12-13
+
+### Añadido
+- **Tres pestañas en el panel** (Estilo / ＋ Bloque / ✎ Textos): foco por tarea. Al seleccionar un elemento nuevo el panel abre siempre en **Estilo**. Cabecera fija con archivo, referencia corta del elemento y aviso de plantilla compartida.
+- **⧉ Copiar ref**: copia al portapapeles un JSON con `{ url, filePath, selector, index, matchCount, contentFile, outerHTML (truncado a 1500 chars) }` para que una IA externa localice el elemento sin acceder al puente (toast de confirmación).
+- La jerarquía completa (`body › main › …`) pasa a la pestaña Estilo.
+- Test nuevo (24 en total): el cliente servido contiene pestañas y botón copiar ref.
+
 ## [0.5.0] - 2026-12-13
 
 ### Añadido

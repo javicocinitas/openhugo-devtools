@@ -479,3 +479,15 @@ test('GET /content sirve el editor y /vendor/marked.js y /vendor/dompurify.js si
   assert.ok((await purify.text()).includes('DOMPurify'));
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
+
+test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  assert.strictEqual(res.status, 200);
+  const text = await res.text();
+  assert.ok(text.includes('vi-tab'), 'contiene .vi-tab');
+  assert.ok(text.includes('vi-copy-ref'), 'contiene botón copiar ref');
+  assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="bloque"') && text.includes('data-tab="textos"'), 'las tres pestañas');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});

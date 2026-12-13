@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-13 — Tres pestañas en el panel (foco por tarea) y referencia copiable como JSON para IA externa, sin exponer el puente
+- **Decisión:** el panel se divide en tres pestañas (Estilo / ＋ Bloque / ✎ Textos); al seleccionar un elemento nuevo se abre siempre en Estilo. La cabecera fija muestra archivo + referencia corta del elemento (`tag#id.primeraClase`) y el botón ⧉ Copiar ref copia `{ url, filePath, selector, index, matchCount, contentFile, outerHTML (truncado a 1500 chars) }` vía `navigator.clipboard`. La jerarquía completa pasa a la pestaña Estilo.
+- **Motivo:** una sola tarea visible a la vez reduce errores; y la referencia copiable permite usar una IA externa como asistente de localización (le pasas el JSON) **sin darle acceso al puente** (puerto 3000 con endpoints de escritura).
+- **Consecuencia:** puente sin cambios; sólo `visual-inspector.js`. v0.6.0.
+
 ## 2026-12-13 — Cierre del experimento: no habrá generación automática (IA) en el flujo de edición; el valor está en las herramientas deterministas
 - **Decisión:** tras probar el asistente IA del panel (v0.2.0) y retirarlo (v0.3.0), el flujo definitivo es 100% determinista: inspector de clases con splice quirúrgico, Emmet para bloques nuevos (v0.4.0) y editor de `content/` (v0.5.0). No volverá a entrar un LLM como capa que propone/escribe estructura o HTML en los layouts.
 - **Motivo:** un LLM proponiendo cambios estructurales comete errores de anidado/plantillas que no son asumibles en webs profesionales, y cada propuesta hay que auditarla a mano; las herramientas deterministas ejecutan exactamente lo que el usuario escribe, con guardas (anti-traversal, `{{ }}` intactos, validación de frontmatter), y son auditables.

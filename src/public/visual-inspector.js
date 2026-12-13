@@ -89,6 +89,17 @@
     return parts.join(' › ');
   }
 
+  // Etiqueta corta del elemento SOLO (sin padres): tag#id.primeraClase
+  function shortLabel(el) {
+    let label = el.tagName.toLowerCase();
+    if (el.id) label += '#' + el.id;
+    if (el.className && typeof el.className === 'string') {
+      const first = el.className.trim().split(/\s+/)[0];
+      if (first) label += '.' + first;
+    }
+    return label;
+  }
+
   function detectCurrentFile(el) {
     // El propio contenedor vive en baseof.html / partials
     if (el.tagName === 'BODY') return 'layouts/_default/baseof.html';
@@ -213,6 +224,16 @@
       .vi-textarea-emmet:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgb(37 99 235 / 0.1); }
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #ffffff; color: #0f172a; box-sizing: border-box; }
       .vi-preview { margin: 0; padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 170px; overflow-y: auto; color: #334155; }
+      /* Pestañas del panel */
+      .vi-head { display: flex; flex-direction: column; gap: 6px; }
+      .vi-ref-row { display: flex; align-items: center; gap: 8px; }
+      .vi-ref { font-family: ui-monospace, monospace; font-size: 12px; color: #334155; font-weight: 600; word-break: break-all; }
+      .vi-tabs { display: flex; gap: 4px; border-bottom: 1px solid #e2e8f0; margin-top: 4px; }
+      .vi-tab { flex: 1; padding: 6px 10px; font-size: 12px; font-weight: 600; background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; color: #64748b; }
+      .vi-tab:hover { color: #334155; }
+      .vi-tab.active { color: #2563eb; border-bottom-color: #2563eb; }
+      .vi-tab-page { display: none; flex-direction: column; gap: 12px; }
+      .vi-tab-page.show { display: flex; }
     `;
     shadow.appendChild(style);
 
@@ -221,19 +242,32 @@
     panel.innerHTML = `
       <button class="vi-close" id="vi-close">×</button>
       <div class="vi-body">
-        <div class="vi-plain" id="vi-file">layouts/_default/single.html</div>
-        <div class="vi-plain" id="vi-hierarchy">body &gt; ...</div>
-        <div class="vi-plain" id="vi-count" style="color:#2563eb; font-weight:600;"></div>
-        <div class="vi-code-wrap">
+        <div class="vi-head">
+          <div class="vi-plain" id="vi-file">layouts/_default/single.html</div>
+          <div class="vi-ref-row">
+            <div class="vi-ref" id="vi-ref">—</div>
+            <button class="vi-btn" id="vi-copy-ref" title="Copiar referencia (archivo+selector+index) para una IA">⧉ Copiar ref</button>
+          </div>
+          <div class="vi-plain" id="vi-count" style="color:#2563eb; font-weight:600;"></div>
+        </div>
+        <div class="vi-tabs">
+          <button class="vi-tab active" data-tab="estilo">Estilo</button>
+          <button class="vi-tab" data-tab="bloque">＋ Bloque</button>
+          <button class="vi-tab" data-tab="textos">✎ Textos</button>
+        </div>
+        <div class="vi-tab-page show" data-tab="estilo">
+          <div class="vi-plain" id="vi-hierarchy">body &gt; ...</div>
+          <div class="vi-code-wrap">
           <pre class="vi-highlight" id="vi-highlight" aria-hidden="true"></pre>
           <textarea class="vi-textarea" id="vi-classes" spellcheck="false"></textarea>
         </div>
-        <div class="vi-actions">
-          <button class="vi-btn" id="vi-undo">Deshacer</button>
-          <button class="vi-btn" id="vi-copy">Copiar</button>
-          <button class="vi-btn primary" id="vi-save">Guardar</button>
+          <div class="vi-actions">
+            <button class="vi-btn" id="vi-undo">Deshacer</button>
+            <button class="vi-btn" id="vi-copy">Copiar</button>
+            <button class="vi-btn primary" id="vi-save">Guardar</button>
+          </div>
         </div>
-        <div class="vi-sep"></div>
+        <div class="vi-tab-page" data-tab="bloque">
         <div class="vi-block">
           <div class="vi-block-title">＋ Bloque nuevo (Emmet)</div>
           <div class="vi-plain" id="vi-emmet-target">sin elemento seleccionado</div>
@@ -251,13 +285,15 @@
           </div>
           <div class="vi-plain" style="font-size:11px;">El bloque sale sin texto: los textos van en el .md de content/.</div>
         </div>
-        <div class="vi-sep"></div>
+        </div>
+        <div class="vi-tab-page" data-tab="textos">
         <div class="vi-block">
           <div class="vi-block-title">✎ Textos (content/)</div>
           <div class="vi-plain" id="vi-md-file">—</div>
           <div class="vi-actions">
             <button class="vi-btn primary" id="vi-open-content">Abrir editor de .md</button>
           </div>
+        </div>
         </div>
       </div>
       <div class="vi-toast" id="vi-toast">Guardado en disco ✅</div>
@@ -277,6 +313,8 @@
     const btnSave = $('#vi-save');
     const btnClose = $('#vi-close');
     const toast = $('#vi-toast');
+    const refEl = $('#vi-ref');
+    const btnCopyRef = $('#vi-copy-ref');
 
     const emmetTarget = $('#vi-emmet-target');
     const emmetInput = $('#vi-emmet-input');
@@ -351,6 +389,12 @@
       setTimeout(() => toast.classList.remove('show'), 2000);
     }
 
+    // Muestra una pestaña y oculta las demás (.vi-tab-page.show)
+    function showTab(name) {
+      shadow.querySelectorAll('.vi-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+      shadow.querySelectorAll('.vi-tab-page').forEach(p => p.classList.toggle('show', p.dataset.tab === name));
+    }
+
     function hidePanel() {
       panelEl.style.display = 'none';
       currentTarget = null;
@@ -390,6 +434,7 @@
       currentIndex = getElementIndex(el);
 
       fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
+      refEl.textContent = shortLabel(el);
       hierEl.textContent = getHierarchy(el);
       // ¿Cuántas instancias hay en el DOM? (p. ej. dentro de un {{ range }})
       let matchCount = 1;
@@ -406,6 +451,7 @@
       syncHighlight();
       textarea.focus();
       showPanel();
+      showTab('estilo'); // al seleccionar un elemento nuevo, siempre se abre en Estilo
       // Al abrirse el panel, el modo inspección queda oculto/pausado
       pauseInspection();
       console.log('[visual-inspector] Clases cargadas:', originalClasses, '| selector:', currentSelector, '| archivo:', currentFilePath);
@@ -413,6 +459,28 @@
 
     btnClose.addEventListener('click', hidePanel);
     panel.addEventListener('click', (e) => e.stopPropagation());
+
+    // Pestañas del panel
+    shadow.querySelectorAll('.vi-tab').forEach(t => {
+      t.addEventListener('click', () => showTab(t.dataset.tab));
+    });
+
+    // Copiar referencia (archivo + selector + index…) como JSON para una IA externa
+    btnCopyRef.addEventListener('click', () => {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      const payload = {
+        url: window.location.pathname,
+        filePath: currentFilePath,
+        selector: currentSelector,
+        index: currentIndex,
+        matchCount: currentMatchCount,
+        contentFile: guessContentFile(),
+        outerHTML: (currentTarget.outerHTML || '').slice(0, 1500)
+      };
+      navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
+        .then(() => showToast('Referencia copiada 📋'))
+        .catch(() => showToast('Error al copiar'));
+    });
 
     textarea.addEventListener('input', () => {
       if (currentTarget) currentTarget.className = textarea.value;
