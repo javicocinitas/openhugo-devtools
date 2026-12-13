@@ -2,6 +2,11 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.6.4] - 2026-12-13
+
+### Eliminado
+- El aviso "Cambio múltiple (N elementos)" del panel: daba **falsos positivos** porque contaba repeticiones del selector en el DOM renderizado, no si el elemento está dentro de un `{{ range }}` real. Quitado `vi-count`, el cálculo de `matchCount` en el cliente y el campo del payload de Copiar ref. Pendiente (ver DECISIONS): detectar de verdad el bucle desde el puente, leyendo si el nodo localizado está dentro de un `{{ range }}`.
+
 ## [0.6.3] - 2026-12-13
 
 ### Corregido

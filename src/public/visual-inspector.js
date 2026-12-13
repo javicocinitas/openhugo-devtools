@@ -39,7 +39,6 @@
   let currentFilePath = '';
   let currentSelector = '';
   let currentIndex = 0;
-  let currentMatchCount = 1;
 
   /* ------------------------------------------------------------------ */
   /* Utilidades                                                         */
@@ -232,7 +231,6 @@
             <div class="vi-ref" id="vi-ref">—</div>
             <button class="vi-btn sm" id="vi-copy-ref" title="Copiar referencia (archivo+selector+index) para una IA">Copiar ref</button>
           </div>
-          <div class="vi-plain" id="vi-count" style="color:#2563eb;"></div>
         </div>
         <div class="vi-tabs">
           <button class="vi-tab active" data-tab="estilo">Estilo</button>
@@ -287,7 +285,6 @@
 
     const panelEl = $('#' + PANEL_ID);
     const fileEl = $('#vi-file');
-    const countEl = $('#vi-count');
     const textarea = $('#vi-classes');
     const highlightEl = $('#vi-highlight');
     const btnUndo = $('#vi-undo');
@@ -417,14 +414,8 @@
 
       fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
       refEl.textContent = shortLabel(el);
-      // ¿Cuántas instancias hay en el DOM? (p. ej. dentro de un {{ range }})
-      let matchCount = 1;
-      try { matchCount = document.querySelectorAll(currentSelector).length || 1; } catch { /* selector inválido en DOM */ }
-      currentMatchCount = matchCount;
-      countEl.textContent = matchCount > 1 ? 'Cambio múltiple (' + matchCount + ' elementos)' : '';
       clearEmmetPreview();
-      emmetTarget.textContent = currentFilePath + ' · ' + currentSelector +
-        (matchCount > 1 ? ' — plantilla compartida (' + matchCount + ' elementos)' : '');
+      emmetTarget.textContent = currentFilePath + ' · ' + currentSelector;
       mdFileEl.textContent = guessContentFile();
       textarea.value = originalClasses;
       syncHighlight();
@@ -452,7 +443,6 @@
         filePath: currentFilePath,
         selector: currentSelector,
         index: currentIndex,
-        matchCount: currentMatchCount,
         contentFile: guessContentFile(),
         outerHTML: (currentTarget.outerHTML || '').slice(0, 1500)
       };
@@ -492,7 +482,6 @@
             filePath: currentFilePath,
             selector: currentSelector,
             index: currentIndex,
-            matchCount: currentMatchCount,
             newClasses: newClasses
           })
         });

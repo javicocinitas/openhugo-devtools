@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-13 — Aviso de "cambio múltiple" eliminado por falsos positivos; detección real de bucle, pendiente
+- **Decisión:** se quita el aviso "Cambio múltiple (N elementos)" (v0.6.4). Contaba `document.querySelectorAll(selector).length` en el DOM, que no distingue un `{{ range }}` de una mera repetición estructural del mismo camino de selectores → avisaba en elementos sueltos.
+- **Pendiente (para más adelante):** la detección correcta vive en el PUENTE, que tiene el código: al localizar el nodo, recorrer el texto desde el inicio del archivo hasta `startOffset` y comprobar si hay aperturas de bloque `{{ range }}`/`{{ if }}`/`{{ with }}` sin su `{{ end }}` correspondiente → entonces el elemento está en una plantilla compartida y el aviso tiene sentido. El cliente mostraría ese flag (p. ej. `inRange: true` en la respuesta de localización o en el payload de Copiar ref).
+- **Consecuencia:** por ahora el panel no avisa de plantillas compartidas; el usuario ve el efecto al guardar (Hugo recarga y se aplican los cambios a todos los elementos del bucle). v0.6.4.
+
 ## 2026-12-13 — El selector puede cruzar archivos (baseof ↔ página): se prueban variantes recortando padres por la izquierda
 - **Decisión:** `selectorVariants` añade, tras las variantes `:nth-child`, recortes del selector por la izquierda (`div > section > div` → `section > div` → `div`), de más a menos específico, para localizar elementos cuyo camino cruza `baseof.html`/partials y la página.
 - **Motivo:** con el envoltorio `main > div` en `baseof.html`, seleccionar un `div` dentro de una `section` daba 404 "no se encontró el elemento en ningún layout" porque ningún archivo contiene el selector completo.
