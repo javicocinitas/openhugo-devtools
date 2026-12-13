@@ -13,6 +13,8 @@ Navegador ──clic en elemento──▶ visual-inspector.js (Shadow DOM)
                                          │ POST /delete       { filePath, selector, index }
                                          │ POST /save-markdown { filePath, markdown }   (content/**/*.md)
                                          │ POST /emmet         { abbreviation } → HTML expandido
+                                         │ GET /content-list · GET /content-file?path=… · GET /content (editor .md)
+                                         │ POST /undo-markdown  (restaura la última versión de un .md)
                                         ▼
                               bridge.js (Node, :3000, CORS *)
                                         │ splice quirúrgico con offsets de parse5
@@ -73,6 +75,18 @@ La expansión ocurre en el puente (`POST /emmet`, librería `emmet` en Node), no
 ```
 
 Si el elemento seleccionado está dentro de un `{{ range }}`, el panel avisa: el bloque se insertará en la plantilla compartida (afecta a todos los elementos del bucle). Regla de contenido: el bloque nuevo no lleva texto hardcodeado; los textos se editan en el `.md` de `content/`.
+
+## Editor de content/ (.md)
+
+El puente sirve un editor standalone en **`http://localhost:3000/content`**. También se abre desde el panel con el botón **✎ Textos (content/)**, que abre directamente el `.md` de la página actual (`?path=content/...`).
+
+- Lista todos los `.md` de `content/` con su `title` del frontmatter (`GET /content-list`), con filtro y botón **＋ Nuevo .md** (lo crea con `draft = true`).
+- Edición completa del archivo (`GET /content-file?path=…`): frontmatter + cuerpo markdown.
+- **Guardar** (`POST /save-markdown`, también Ctrl/Cmd+S): el puente **valida el frontmatter TOML** (`+++`) antes de escribir — si está roto devuelve 400 con el error y no toca el archivo. Tras guardar, Hugo recarga la web solo (LiveReload).
+- **Deshacer última edición** (`POST /undo-markdown`): restaura la versión anterior guardada en memoria (un paso; si el archivo era nuevo, lo borra).
+- **Vista previa** del cuerpo markdown (marked + DOMPurify servidos en `/vendor/`), sin tocar el frontmatter.
+
+Todo dentro de `content/` y sólo `.md`: el anti-traversal aplica igual que en el resto de endpoints.
 
 ## Mapeo DOM → archivo
 

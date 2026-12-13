@@ -2,6 +2,16 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.5.0] - 2026-12-13
+
+### Añadido
+- **Editor de content/ servido por el puente** en `http://localhost:3000/content` (`src/public/content-editor.html` + `content-editor.js`): lista de todos los `.md` con su `title` del frontmatter (`GET /content-list`), lectura (`GET /content-file?path=…`), edición completa del archivo, vista previa del cuerpo markdown (marked + DOMPurify servidos en `/vendor/*`), creación de archivos nuevos con `draft = true`, y `?path=content/...` para abrir uno directamente.
+- `POST /save-markdown` ahora **valida el frontmatter TOML** (`+++`) con `smol-toml` antes de escribir: si está roto devuelve 400 con el error exacto y el archivo queda intacto. El frontmatter `---` (YAML) se guarda sin validar en el puente (Hugo dará el error al compilar).
+- `POST /undo-markdown`: deshace la última edición (backup en memoria de un paso; si el archivo era nuevo, lo borra).
+- Botón **✎ Textos (content/)** en el panel del inspector: abre el editor con el `.md` asociado a la URL actual.
+- Nuevas dependencias: `smol-toml`, `marked`, `dompurify` (emmet ya entró en 0.4.0).
+- Tests: 6 nuevos (23 en total): content-list (con y sin `content/`), content-file + traversal + 404, validación TOML (400 + archivo intacto), undo (restaurar / borrar nuevo / 404), página `/content` y vendor.
+
 ## [0.4.0] - 2026-12-13
 
 ### Añadido

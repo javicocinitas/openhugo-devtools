@@ -1,6 +1,6 @@
 {
   "name": "openhugo-devtools",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Inspector visual quirúrgico para Hugo: edita clases Tailwind en vivo, inserta bloques nuevos con Emmet y guarda directo en tus archivos (solo en desarrollo).",
   "license": "MIT",
   "bin": {
@@ -12,7 +12,10 @@
   },
   "dependencies": {
     "cheerio": "1.0.0-rc.12",
-    "emmet": "^2.4.11"
+    "dompurify": "^3.5.1",
+    "emmet": "^2.4.11",
+    "marked": "^18.4.1",
+    "smol-toml": "^1.9.1"
   },
   "engines": {
     "node": ">=18"

@@ -5,9 +5,10 @@
  * Endpoints: POST /save          { filePath, selector, index, newClasses, matchCount? }
  *            POST /delete        { filePath, selector, index }
  *            POST /insert-html   { filePath, selector, index, html, position? }
- *            POST /save-markdown { filePath, markdown }   (sólo .md dentro de content/)
+ *            POST /save-markdown { filePath, markdown }   (sólo .md dentro de content/, valida frontmatter)
+ *            POST /undo-markdown  → restaura la última versión previa de un .md
  *            POST /emmet         { abbreviation }         → HTML expandido (snippets propios vía config)
- *            GET /health · GET /visual-inspector.js
+ *            GET /content-list · GET /content-file?path=… · GET /content (editor) · GET /health
  *
  * Estrategia QUIRÚRGICA: localiza el elemento con cheerio + sourceCodeLocationInfo
  * (offsets de parse5) y reemplaza SOLO el atributo class en el texto original.
@@ -25,6 +26,7 @@ const fs = require('fs');
 const path = require('path');
 const cheerio = require('cheerio');
 const { expandEmmet } = require('./emmet.js');
+const { listContentFiles, validateMarkdown } = require('./content.js');
 
 const HOST = '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -401,7 +403,7 @@ async function handleInsertHtml(req, res, layoutsDir) {
 /* Endpoint POST /save-markdown  { filePath, markdown }                */
 /* ------------------------------------------------------------------ */
 
-async function handleSaveMarkdown(req, res, contentDir) {
+async function handleSaveMarkdown(req, res, contentDir, backups) {
   let body;
   try {
     body = JSON.parse(await readBody(req, 2 * 1024 * 1024));
@@ -417,7 +419,18 @@ async function handleSaveMarkdown(req, res, contentDir) {
   const target = resolveContentFile(filePath, contentDir);
   if (target.error) return sendJson(res, 400, { ok: false, error: target.error });
 
+  // Guarda: frontmatter TOML roto = no escribir (Hugo no compilaría)
+  const validation = validateMarkdown(markdown);
+  if (!validation.ok) return sendJson(res, 400, { ok: false, error: validation.error });
+
+  // Backup de la versión anterior para poder deshacer (null = el archivo no existía → undo lo borra)
   const existed = fs.existsSync(target.abs);
+  if (backups) {
+    try {
+      backups.set(target.rel, existed ? fs.readFileSync(target.abs, 'utf8') : null);
+    } catch { /* sin backup posible */ }
+  }
+
   try {
     fs.mkdirSync(path.dirname(target.abs), { recursive: true });
     fs.writeFileSync(target.abs, markdown, 'utf8');
@@ -429,8 +442,61 @@ async function handleSaveMarkdown(req, res, contentDir) {
     ok: true,
     file: target.rel,
     created: !existed,
-    message: existed ? 'Markdown actualizado en disco' : 'Página nueva creada en content/'
+    message: existed ? 'Markdown actualizado en disco' : 'Página nueva creada en content/',
+    warning: validation.warning || null
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* GET /content-list · GET /content-file?path=… · POST /undo-markdown   */
+/* ------------------------------------------------------------------ */
+
+function handleContentList(req, res, contentDir) {
+  let files;
+  try {
+    files = listContentFiles(contentDir);
+  } catch (err) {
+    return sendJson(res, 500, { ok: false, error: 'No se pudo leer content/: ' + err.message });
+  }
+  return sendJson(res, 200, { ok: true, files });
+}
+
+function handleContentFile(req, res, contentDir, url) {
+  const rel = url.searchParams.get('path') || '';
+  const target = resolveContentFile(rel, contentDir);
+  if (target.error) return sendJson(res, 400, { ok: false, error: target.error });
+  if (!fs.existsSync(target.abs)) {
+    return sendJson(res, 404, { ok: false, error: 'No existe: ' + target.rel });
+  }
+  let markdown;
+  try {
+    markdown = fs.readFileSync(target.abs, 'utf8');
+  } catch (err) {
+    return sendJson(res, 500, { ok: false, error: err.message });
+  }
+  return sendJson(res, 200, { ok: true, path: target.rel, markdown });
+}
+
+/** Restaura la última versión previa guardada en memoria (un solo paso). */
+function handleUndoMarkdown(req, res, contentDir, backups) {
+  if (!backups || backups.size === 0) {
+    return sendJson(res, 404, { ok: false, error: 'No hay ninguna edición previa que deshacer' });
+  }
+  const entries = [...backups.entries()];
+  const [rel, prev] = entries[entries.length - 1];
+  backups.delete(rel);
+  const target = resolveContentFile(rel, contentDir);
+  if (target.error) return sendJson(res, 400, { ok: false, error: target.error });
+  try {
+    if (prev === null) {
+      if (fs.existsSync(target.abs)) fs.unlinkSync(target.abs);
+    } else {
+      fs.writeFileSync(target.abs, prev, 'utf8');
+    }
+  } catch (err) {
+    return sendJson(res, 500, { ok: false, error: 'No se pudo restaurar: ' + err.message });
+  }
+  return sendJson(res, 200, { ok: true, file: rel, message: 'Restaurada la versión anterior de ' + rel });
 }
 
 /* ------------------------------------------------------------------ */
@@ -471,12 +537,38 @@ async function handleEmmet(req, res, emmetSnippets) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Archivos estáticos servidos por el puente (editor de content)     */
+/* ------------------------------------------------------------------ */
+
+const VENDOR_FILES = {
+  '/vendor/marked.js': { file: path.join(__dirname, '..', 'node_modules', 'marked', 'lib', 'marked.umd.js'), type: 'text/javascript; charset=utf-8' },
+  '/vendor/dompurify.js': { file: path.join(__dirname, '..', 'node_modules', 'dompurify', 'dist', 'purify.min.js'), type: 'text/javascript; charset=utf-8' }
+};
+
+function serveFile(req, res, absPath, contentType) {
+  let content;
+  try {
+    content = fs.readFileSync(absPath);
+  } catch {
+    return sendJson(res, 500, { ok: false, error: 'No se pudo servir: ' + path.basename(absPath) });
+  }
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Access-Control-Allow-Origin': '*',
+    'Content-Length': content.length,
+    'Cache-Control': 'no-store'
+  });
+  res.end(req.method === 'HEAD' ? undefined : content);
+}
+
+/* ------------------------------------------------------------------ */
 /* Servidor HTTP (exportable para tests)                               */
 /* ------------------------------------------------------------------ */
 
 function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port = 3000, host = HOST }) {
   const staticDirAbs = staticDir || path.resolve(path.dirname(layoutsDir), 'static');
   const contentDirAbs = contentDir || path.resolve(path.dirname(layoutsDir), 'content');
+  const backups = new Map(); // rel path → contenido previo (null = no existía) para /undo-markdown
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${host}:${port}`);
 
@@ -507,13 +599,41 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port =
     }
 
     if (req.method === 'POST' && url.pathname === '/save-markdown') {
-      await handleSaveMarkdown(req, res, contentDirAbs);
+      await handleSaveMarkdown(req, res, contentDirAbs, backups);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/undo-markdown') {
+      handleUndoMarkdown(req, res, contentDirAbs, backups);
       return;
     }
 
     if (req.method === 'POST' && url.pathname === '/emmet') {
       await handleEmmet(req, res, emmetSnippets);
       return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/content-list') {
+      handleContentList(req, res, contentDirAbs);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/content-file') {
+      handleContentFile(req, res, contentDirAbs, url);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/content') {
+      return serveFile(req, res, path.join(PUBLIC_DIR, 'content-editor.html'), 'text/html; charset=utf-8');
+    }
+
+    if (req.method === 'GET' && url.pathname === '/content-editor.js') {
+      return serveFile(req, res, path.join(PUBLIC_DIR, 'content-editor.js'), 'text/javascript; charset=utf-8');
+    }
+
+    if (req.method === 'GET' && VENDOR_FILES[url.pathname]) {
+      const v = VENDOR_FILES[url.pathname];
+      return serveFile(req, res, v.file, v.type);
     }
 
     if (req.method === 'GET' && url.pathname === '/health') {
@@ -549,7 +669,7 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port =
   });
 }
 
-module.exports = { createBridge, selectorVariants, locateInHtml, findLayoutTarget, deleteNode, insertHtmlAt, resolveContentFile, expandEmmet };
+module.exports = { createBridge, selectorVariants, locateInHtml, findLayoutTarget, deleteNode, insertHtmlAt, resolveContentFile, expandEmmet, validateMarkdown, listContentFiles };
 
 if (require.main === module) {
   const projectRoot = process.cwd();

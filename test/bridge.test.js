@@ -360,3 +360,122 @@ test('POST /emmet → /insert-html encadenados: el bloque expandido queda en el 
   assert.ok(after.includes('{{ define "main" }}')); // plantilla intacta
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
+
+/* ------------------------------------------------------------------ */
+/* content: /content-list, /content-file, validación TOML, /undo-markdown */
+/* ------------------------------------------------------------------ */
+
+test('GET /content-list lista los .md con su title del frontmatter', async () => {
+  const dir = makeProject();
+  fs.mkdirSync(path.join(dir, 'content', 'blog'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'content', '_index.md'), '+++\ntitle = "Inicio"\n+++\n\nHola\n');
+  fs.writeFileSync(path.join(dir, 'content', 'blog', 'primer-post.md'), "+++\ntitle = 'Primer post'\n+++\n\nBody\n");
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/content-list');
+  const body = await res.json();
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(body.ok, true);
+  const byPath = Object.fromEntries(body.files.map(f => [f.path, f.title]));
+  assert.strictEqual(byPath['content/_index.md'], 'Inicio');
+  assert.strictEqual(byPath['content/blog/primer-post.md'], 'Primer post');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('GET /content-list sin content/ devuelve lista vacía (200)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/content-list');
+  const body = await res.json();
+  assert.strictEqual(body.ok, true);
+  assert.deepStrictEqual(body.files, []);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('GET /content-file lee un .md y bloquea traversal y extensiones que no sean .md', async () => {
+  const dir = makeProject();
+  fs.mkdirSync(path.join(dir, 'content'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'content', 'x.md'), '+++\ntitle = "X"\n+++\n\nHola\n');
+  const { server, base } = await startBridge(dir);
+  const ok = await fetch(base + '/content-file?path=' + encodeURIComponent('content/x.md'));
+  const okBody = await ok.json();
+  assert.strictEqual(ok.status, 200);
+  assert.strictEqual(okBody.path, 'content/x.md');
+  assert.ok(okBody.markdown.includes('Hola'));
+  const bad1 = await fetch(base + '/content-file?path=' + encodeURIComponent('../package.json'));
+  assert.strictEqual(bad1.status, 400);
+  const bad2 = await fetch(base + '/content-file?path=' + encodeURIComponent('content/x.html'));
+  assert.strictEqual(bad2.status, 400);
+  const missing = await fetch(base + '/content-file?path=' + encodeURIComponent('content/nope.md'));
+  assert.strictEqual(missing.status, 404);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save-markdown valida el frontmatter TOML: inválido → 400 y archivo intacto', async () => {
+  const dir = makeProject();
+  fs.mkdirSync(path.join(dir, 'content', 'blog'), { recursive: true });
+  const file = path.join(dir, 'content', 'blog', 'nuevo.md');
+  const original = '+++\ntitle = "Original"\n+++\n\nHola\n';
+  fs.writeFileSync(file, original);
+  const { server, base } = await startBridge(dir);
+
+  const bad = await post(base, '/save-markdown', {
+    filePath: 'content/blog/nuevo.md',
+    markdown: '+++\ntitle = "roto sin cerrar\n+++\n\nx\n'
+  });
+  assert.strictEqual(bad.status, 400);
+  assert.ok(bad.body.error.includes('TOML'));
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), original); // intacto
+
+  const good = await post(base, '/save-markdown', {
+    filePath: 'content/blog/nuevo.md',
+    markdown: '+++\ntitle = "Bien"\n[params.hero]\ntitulo = "x"\n+++\n\nx\n'
+  });
+  assert.strictEqual(good.status, 200);
+  assert.ok(fs.readFileSync(file, 'utf8').includes('title = "Bien"'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /undo-markdown restaura la versión anterior (y borra el archivo si era nuevo)', async () => {
+  const dir = makeProject();
+  fs.mkdirSync(path.join(dir, 'content'), { recursive: true });
+  const file = path.join(dir, 'content', 'a.md');
+  fs.writeFileSync(file, 'version 1');
+  const { server, base } = await startBridge(dir);
+
+  const save = await post(base, '/save-markdown', { filePath: 'content/a.md', markdown: 'version 2' });
+  assert.strictEqual(save.status, 200);
+  const undo = await post(base, '/undo-markdown', {});
+  assert.strictEqual(undo.status, 200);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), 'version 1');
+
+  const nuevo = path.join(dir, 'content', 'nuevo.md');
+  const create = await post(base, '/save-markdown', { filePath: 'content/nuevo.md', markdown: 'nuevo' });
+  assert.strictEqual(create.status, 200);
+  assert.strictEqual(create.body.created, true);
+  const undo2 = await post(base, '/undo-markdown', {});
+  assert.strictEqual(undo2.status, 200);
+  assert.ok(!fs.existsSync(nuevo), 'el archivo nuevo se borra al deshacer');
+
+  const undo3 = await post(base, '/undo-markdown', {});
+  assert.strictEqual(undo3.status, 404);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('GET /content sirve el editor y /vendor/marked.js y /vendor/dompurify.js sirven JS', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const page = await fetch(base + '/content');
+  assert.strictEqual(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes('/content-editor.js'));
+  const editorJs = await fetch(base + '/content-editor.js');
+  assert.strictEqual(editorJs.status, 200);
+  assert.ok((await editorJs.text()).includes('/save-markdown'));
+  const marked = await fetch(base + '/vendor/marked.js');
+  assert.strictEqual(marked.status, 200);
+  assert.ok((await marked.text()).length > 10000);
+  const purify = await fetch(base + '/vendor/dompurify.js');
+  assert.strictEqual(purify.status, 200);
+  assert.ok((await purify.text()).includes('DOMPurify'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});

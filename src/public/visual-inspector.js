@@ -251,6 +251,14 @@
           </div>
           <div class="vi-plain" style="font-size:11px;">El bloque sale sin texto: los textos van en el .md de content/.</div>
         </div>
+        <div class="vi-sep"></div>
+        <div class="vi-block">
+          <div class="vi-block-title">✎ Textos (content/)</div>
+          <div class="vi-plain" id="vi-md-file">—</div>
+          <div class="vi-actions">
+            <button class="vi-btn primary" id="vi-open-content">Abrir editor de .md</button>
+          </div>
+        </div>
       </div>
       <div class="vi-toast" id="vi-toast">Guardado en disco ✅</div>
     `;
@@ -276,6 +284,8 @@
     const emmetHtmlPre = $('#vi-emmet-html');
     const btnEmmetPreview = $('#vi-emmet-preview');
     const btnEmmetInsert = $('#vi-emmet-insert');
+    const mdFileEl = $('#vi-md-file');
+    const btnOpenContent = $('#vi-open-content');
     let emmetPreviewNodes = []; // nodos insertados en vivo por la previsualización
     let emmetHtmlCache = '';    // último HTML expandido (para Insertar sin re-expandir)
 
@@ -391,6 +401,7 @@
       clearEmmetPreview();
       emmetTarget.textContent = currentFilePath + ' · ' + currentSelector +
         (matchCount > 1 ? ' — ⚠ plantilla compartida (' + matchCount + ' elementos)' : '');
+      mdFileEl.textContent = guessContentFile();
       textarea.value = originalClasses;
       syncHighlight();
       textarea.focus();
@@ -544,6 +555,11 @@
 
     emmetInput.addEventListener('input', () => { if (emmetPreviewNodes.length || emmetHtmlCache) clearEmmetPreview(); });
     emmetPosition.addEventListener('change', () => { if (emmetPreviewNodes.length || emmetHtmlCache) clearEmmetPreview(); });
+
+    /* Editor de content/: abre el .md asociado a la página actual en otra pestaña */
+    btnOpenContent.addEventListener('click', () => {
+      window.open(BRIDGE_BASE + '/content?path=' + encodeURIComponent(guessContentFile()), '_blank');
+    });
 
     /* ------------------------------------------------------------------ */
     /* Modo inspección                                                    */
