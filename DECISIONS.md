@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-13 — Panel: sin duplicaciones ni iconos; editor de clases con una clase por línea
+- **Decisión:** la cabecera muestra sólo el elemento corto y la pestaña Estilo sólo sus padres (sin repetir el elemento); el botón "Copiar ref" es pequeño y sin icono; el aviso de plantilla compartida es texto regular "Cambio múltiple (N elementos)"; sin emojis en toasts. El editor de clases usa fondo blanco, sin padding, semibold 14px y **una clase por línea** (el textarea trabaja con `\n` entre clases; `linesToClasses()` las une con espacios al aplicar/guardar, así el resaltado y el textarea siempre cuadran línea a línea).
+- **Motivo:** el panel es herramienta personal de trabajo: menos ruido visual, más densidad de información legible; la jerarquía duplicada no aportaba nada.
+- **Consecuencia:** v0.6.1. El valor guardado en disco sigue siendo clases separadas por espacios (formato Tailwind estándar).
+
 ## 2026-12-13 — Tres pestañas en el panel (foco por tarea) y referencia copiable como JSON para IA externa, sin exponer el puente
 - **Decisión:** el panel se divide en tres pestañas (Estilo / ＋ Bloque / ✎ Textos); al seleccionar un elemento nuevo se abre siempre en Estilo. La cabecera fija muestra archivo + referencia corta del elemento (`tag#id.primeraClase`) y el botón ⧉ Copiar ref copia `{ url, filePath, selector, index, matchCount, contentFile, outerHTML (truncado a 1500 chars) }` vía `navigator.clipboard`. La jerarquía completa pasa a la pestaña Estilo.
 - **Motivo:** una sola tarea visible a la vez reduce errores; y la referencia copiable permite usar una IA externa como asistente de localización (le pasas el JSON) **sin darle acceso al puente** (puerto 3000 con endpoints de escritura).

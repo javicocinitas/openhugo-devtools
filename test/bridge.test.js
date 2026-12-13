@@ -488,6 +488,9 @@ test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref'
   const text = await res.text();
   assert.ok(text.includes('vi-tab'), 'contiene .vi-tab');
   assert.ok(text.includes('vi-copy-ref'), 'contiene botón copiar ref');
+  assert.ok(text.includes('>Copiar ref<'), 'botón sin icono');
+  assert.ok(text.includes('Cambio múltiple'), 'aviso corto de plantilla compartida');
+  assert.ok(text.includes('classesToLines'), 'editor de clases una clase por línea');
   assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="bloque"') && text.includes('data-tab="textos"'), 'las tres pestañas');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });

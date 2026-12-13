@@ -65,7 +65,9 @@ Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, ce
 - **＋ Bloque**: Emmet para bloques nuevos (ver abajo).
 - **✎ Textos**: abre el editor de `content/` con el `.md` de la página actual.
 
-Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section.card`, `h1#hero`) y botón **⧉ Copiar ref**, que copia un JSON con `{ url, filePath, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente.
+Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section.card`, `h1#hero`) y botón **Copiar ref** (pequeño, sin icono), que copia un JSON con `{ url, filePath, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el elemento está en una plantilla compartida (`{{ range }}`), la cabecera avisa en texto regular: "Cambio múltiple (N elementos)".
+
+En la pestaña **Estilo** la jerarquía muestra sólo los padres del elemento. El editor de clases muestra **una clase por línea** (fondo blanco, semibold 14px); al guardar se unen con espacios.
 
 ## Bloques nuevos con Emmet
 

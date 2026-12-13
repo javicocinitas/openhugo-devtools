@@ -100,6 +100,14 @@
     return label;
   }
 
+  // El editor de clases muestra UNA clase por línea; al aplicar/guardar se vuelven a unir con espacios
+  function classesToLines(s) {
+    return String(s || '').trim().split(/\s+/).filter(Boolean).join('\n');
+  }
+  function linesToClasses(s) {
+    return String(s || '').trim().split(/\s+/).filter(Boolean).join(' ');
+  }
+
   function detectCurrentFile(el) {
     // El propio contenedor vive en baseof.html / partials
     if (el.tagName === 'BODY') return 'layouts/_default/baseof.html';
@@ -175,12 +183,12 @@
       .vi-body { padding: 18px 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
       .vi-plain { font-family: ui-monospace, monospace; font-size: 12px; color: #64748b; word-break: break-all; line-height: 1.5; }
       .vi-plain strong { color: #334155; font-weight: 600; }
-      .vi-code-wrap { position: relative; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc; }
+      .vi-code-wrap { position: relative; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff; }
       .vi-code-wrap:focus-within { border-color: #2563eb; box-shadow: 0 0 0 3px rgb(37 99 235 / 0.1); }
       .vi-highlight, .vi-textarea {
-        width: 100%; min-height: 110px; margin: 0; padding: 10px 12px;
+        width: 100%; min-height: 110px; margin: 0; padding: 0;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 13px; line-height: 1.5;
+        font-size: 14px; font-weight: 600; line-height: 1.5;
         white-space: pre-wrap; word-break: break-all;
         box-sizing: border-box; border: none; outline: none;
       }
@@ -197,6 +205,7 @@
       .cls-other   { color: #475569; }                                  /* resto */
       .vi-actions { display: flex; gap: 8px; margin-top: 4px; }
       .vi-btn { flex: 1; padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff; color: #0f172a; font-weight: 600; font-size: 12px; cursor: pointer; }
+      .vi-btn.sm { flex: none; padding: 4px 8px; font-size: 11px; }
       .vi-btn:hover { background: #f1f5f9; }
       .vi-btn.primary { background: #2563eb; color: #ffffff; border-color: #2563eb; }
       .vi-btn.primary:hover { background: #1d4ed8; }
@@ -246,14 +255,14 @@
           <div class="vi-plain" id="vi-file">layouts/_default/single.html</div>
           <div class="vi-ref-row">
             <div class="vi-ref" id="vi-ref">—</div>
-            <button class="vi-btn" id="vi-copy-ref" title="Copiar referencia (archivo+selector+index) para una IA">⧉ Copiar ref</button>
+            <button class="vi-btn sm" id="vi-copy-ref" title="Copiar referencia (archivo+selector+index) para una IA">Copiar ref</button>
           </div>
-          <div class="vi-plain" id="vi-count" style="color:#2563eb; font-weight:600;"></div>
+          <div class="vi-plain" id="vi-count" style="color:#2563eb;"></div>
         </div>
         <div class="vi-tabs">
           <button class="vi-tab active" data-tab="estilo">Estilo</button>
-          <button class="vi-tab" data-tab="bloque">＋ Bloque</button>
-          <button class="vi-tab" data-tab="textos">✎ Textos</button>
+          <button class="vi-tab" data-tab="bloque">Bloque</button>
+          <button class="vi-tab" data-tab="textos">Textos</button>
         </div>
         <div class="vi-tab-page show" data-tab="estilo">
           <div class="vi-plain" id="vi-hierarchy">body &gt; ...</div>
@@ -296,7 +305,7 @@
         </div>
         </div>
       </div>
-      <div class="vi-toast" id="vi-toast">Guardado en disco ✅</div>
+      <div class="vi-toast" id="vi-toast">Guardado en disco</div>
     `;
     shadow.appendChild(panel);
 
@@ -358,16 +367,19 @@
     }
 
     function renderHighlight(text) {
-      const tokens = text.split(/(\s+)/); // conserva espacios
+      // una clase por línea (cada línea = un <div> para que cuadre con el textarea)
       let html = '';
-      for (const tok of tokens) {
-        if (!tok || /^\s+$/.test(tok)) { html += escapeHtml(tok); continue; }
-        const { variant, base, cat } = classCategory(tok);
-        html += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
-                `<span class="${cat}">${escapeHtml(base)}</span>`;
+      for (const line of String(text).split('\n')) {
+        let lineHtml = '';
+        for (const tok of line.split(/(\s+)/)) {
+          if (!tok || /^\s+$/.test(tok)) continue;
+          const { variant, base, cat } = classCategory(tok);
+          lineHtml += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
+                      `<span class="${cat}">${escapeHtml(base)}</span>`;
+        }
+        html += '<div>' + (lineHtml || '&nbsp;') + '</div>';
       }
-      // espacio extra final para que el alto cuadre con el textarea
-      highlightEl.innerHTML = html + '\n';
+      highlightEl.innerHTML = html;
     }
 
     function syncHighlight() {
@@ -435,19 +447,19 @@
 
       fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
       refEl.textContent = shortLabel(el);
-      hierEl.textContent = getHierarchy(el);
+      // En la pestaña Estilo sólo mostramos los PADRES (el elemento ya está en la cabecera)
+      const hierParts = getHierarchy(el).split(' › ');
+      hierEl.textContent = hierParts.length > 1 ? hierParts.slice(0, -1).join(' › ') : '(raíz)';
       // ¿Cuántas instancias hay en el DOM? (p. ej. dentro de un {{ range }})
       let matchCount = 1;
       try { matchCount = document.querySelectorAll(currentSelector).length || 1; } catch { /* selector inválido en DOM */ }
       currentMatchCount = matchCount;
-      countEl.textContent = matchCount > 1
-        ? '⚠ este cambio afecta a ' + matchCount + ' elementos de la página (plantilla compartida)'
-        : '';
+      countEl.textContent = matchCount > 1 ? 'Cambio múltiple (' + matchCount + ' elementos)' : '';
       clearEmmetPreview();
       emmetTarget.textContent = currentFilePath + ' · ' + currentSelector +
-        (matchCount > 1 ? ' — ⚠ plantilla compartida (' + matchCount + ' elementos)' : '');
+        (matchCount > 1 ? ' — plantilla compartida (' + matchCount + ' elementos)' : '');
       mdFileEl.textContent = guessContentFile();
-      textarea.value = originalClasses;
+      textarea.value = classesToLines(originalClasses);
       syncHighlight();
       textarea.focus();
       showPanel();
@@ -478,12 +490,12 @@
         outerHTML: (currentTarget.outerHTML || '').slice(0, 1500)
       };
       navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
-        .then(() => showToast('Referencia copiada 📋'))
+        .then(() => showToast('Referencia copiada'))
         .catch(() => showToast('Error al copiar'));
     });
 
     textarea.addEventListener('input', () => {
-      if (currentTarget) currentTarget.className = textarea.value;
+      if (currentTarget) currentTarget.className = linesToClasses(textarea.value);
       syncHighlight();
     });
 
@@ -493,7 +505,7 @@
     });
 
     btnUndo.addEventListener('click', () => {
-      textarea.value = originalClasses;
+      textarea.value = classesToLines(originalClasses);
       if (currentTarget) currentTarget.className = originalClasses;
       syncHighlight();
     });
@@ -504,7 +516,7 @@
 
     btnSave.addEventListener('click', async () => {
       if (!currentTarget) return;
-      const newClasses = textarea.value.trim();
+      const newClasses = linesToClasses(textarea.value);
       try {
         const response = await fetch(BRIDGE_URL, {
           method: 'POST',
@@ -519,7 +531,7 @@
         });
         const result = await response.json();
         if (response.ok && result.ok) {
-          showToast('Guardado en disco ✅', 'vi-toast success');
+          showToast('Guardado en disco', 'vi-toast success');
           originalClasses = newClasses;
         } else {
           showToast('Error: ' + (result.error || 'desconocido'));
@@ -610,7 +622,7 @@
         });
         const j = await r.json();
         if (r.ok && j.ok) {
-          showToast('Bloque insertado en ' + (j.file || currentFilePath) + ' ✅ — Hugo recarga solo', 'vi-toast success');
+          showToast('Bloque insertado en ' + (j.file || currentFilePath) + ' — Hugo recarga solo', 'vi-toast success');
           clearEmmetPreview();
         } else {
           showToast('Error: ' + (j.error || 'desconocido'));

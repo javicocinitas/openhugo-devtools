@@ -2,6 +2,12 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.6.1] - 2026-12-13
+
+### Mejorado
+- **Panel más limpio**: la jerarquía de la pestaña Estilo muestra sólo los padres (el elemento seleccionado ya está en la cabecera); botón "Copiar ref" pequeño y sin icono; aviso de plantilla compartida ahora es texto regular corto: "Cambio múltiple (N elementos)". Sin emojis en toasts ni avisos.
+- **Editor de clases**: fondo blanco, sin padding, texto semibold a 14px y **una clase por línea** (el textarea edita con saltos de línea; al aplicar/guardar se vuelven a unir con espacios) — cada clase coloreada ocupa su propia línea.
+
 ## [0.6.0] - 2026-12-13
 
 ### Añadido
