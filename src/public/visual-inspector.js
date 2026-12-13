@@ -209,6 +209,10 @@
       .vi-sep { border-top: 1px solid #e2e8f0; }
       .vi-block { display: flex; flex-direction: column; gap: 8px; }
       .vi-block-title { font-weight: 700; font-size: 11px; color: #334155; text-transform: uppercase; letter-spacing: 0.05em; }
+      .vi-textarea-emmet { width: 100%; min-height: 52px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; resize: vertical; box-sizing: border-box; }
+      .vi-textarea-emmet:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgb(37 99 235 / 0.1); }
+      .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #ffffff; color: #0f172a; box-sizing: border-box; }
+      .vi-preview { margin: 0; padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 170px; overflow-y: auto; color: #334155; }
     `;
     shadow.appendChild(style);
 
@@ -229,6 +233,24 @@
           <button class="vi-btn" id="vi-copy">Copiar</button>
           <button class="vi-btn primary" id="vi-save">Guardar</button>
         </div>
+        <div class="vi-sep"></div>
+        <div class="vi-block">
+          <div class="vi-block-title">＋ Bloque nuevo (Emmet)</div>
+          <div class="vi-plain" id="vi-emmet-target">sin elemento seleccionado</div>
+          <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="2000" spellcheck="false" placeholder="sec>h2+p · ul>li*3 · div.card>p"></textarea>
+          <select class="vi-select" id="vi-emmet-position">
+            <option value="after" selected>después del elemento seleccionado</option>
+            <option value="before">antes del elemento seleccionado</option>
+            <option value="append">dentro del elemento, al final</option>
+            <option value="prepend">dentro del elemento, al inicio</option>
+          </select>
+          <pre class="vi-preview" id="vi-emmet-html" style="display:none"></pre>
+          <div class="vi-actions">
+            <button class="vi-btn" id="vi-emmet-preview">Previsualizar</button>
+            <button class="vi-btn success" id="vi-emmet-insert">Insertar</button>
+          </div>
+          <div class="vi-plain" style="font-size:11px;">El bloque sale sin texto: los textos van en el .md de content/.</div>
+        </div>
       </div>
       <div class="vi-toast" id="vi-toast">Guardado en disco ✅</div>
     `;
@@ -247,6 +269,15 @@
     const btnSave = $('#vi-save');
     const btnClose = $('#vi-close');
     const toast = $('#vi-toast');
+
+    const emmetTarget = $('#vi-emmet-target');
+    const emmetInput = $('#vi-emmet-input');
+    const emmetPosition = $('#vi-emmet-position');
+    const emmetHtmlPre = $('#vi-emmet-html');
+    const btnEmmetPreview = $('#vi-emmet-preview');
+    const btnEmmetInsert = $('#vi-emmet-insert');
+    let emmetPreviewNodes = []; // nodos insertados en vivo por la previsualización
+    let emmetHtmlCache = '';    // último HTML expandido (para Insertar sin re-expandir)
 
     /* ------------------------------------------------------------------ */
     /* Resaltado de clases por categoría                                */
@@ -314,6 +345,7 @@
       panelEl.style.display = 'none';
       currentTarget = null;
       textarea.value = '';
+      clearEmmetPreview();
       document.documentElement.style.pointerEvents = 'auto';
       undockButton();
       // Al cerrar el panel se reanuda el modo inspección (si estaba activo)
@@ -356,6 +388,9 @@
       countEl.textContent = matchCount > 1
         ? '⚠ este cambio afecta a ' + matchCount + ' elementos de la página (plantilla compartida)'
         : '';
+      clearEmmetPreview();
+      emmetTarget.textContent = currentFilePath + ' · ' + currentSelector +
+        (matchCount > 1 ? ' — ⚠ plantilla compartida (' + matchCount + ' elementos)' : '');
       textarea.value = originalClasses;
       syncHighlight();
       textarea.focus();
@@ -415,6 +450,100 @@
         console.error(err);
       }
     });
+
+    /* ------------------------------------------------------------------ */
+    /* Bloque nuevo con Emmet: el puente expande (POST /emmet), aquí se  */
+    /* previsualiza en vivo y se inserta vía /insert-html con la posición */
+    /* ------------------------------------------------------------------ */
+
+    function clearEmmetPreview() {
+      for (const n of emmetPreviewNodes) n.remove();
+      emmetPreviewNodes = [];
+      emmetHtmlCache = '';
+      emmetHtmlPre.style.display = 'none';
+      emmetHtmlPre.textContent = '';
+    }
+
+    async function expandEmmetRequest() {
+      const abbr = emmetInput.value.trim();
+      if (!abbr) { showToast('Escribe primero una abreviatura Emmet'); return null; }
+      try {
+        const r = await fetch(BRIDGE_BASE + '/emmet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ abbreviation: abbr })
+        });
+        const j = await r.json();
+        if (!r.ok || !j.ok) { showToast('Error: ' + (j.error || 'desconocido')); return null; }
+        return j.html;
+      } catch (err) {
+        showToast('No se pudo contactar con el puente (puerto 3000)');
+        console.error(err);
+        return null;
+      }
+    }
+
+    function applyEmmetPreview(html, position) {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      clearEmmetPreview();
+      const holder = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html').body;
+      const nodes = Array.from(holder.childNodes);
+      if (position === 'append') nodes.forEach(n => currentTarget.appendChild(n));
+      else if (position === 'prepend') nodes.forEach(n => currentTarget.insertBefore(n, currentTarget.firstChild));
+      else if (position === 'before') nodes.forEach(n => currentTarget.parentNode.insertBefore(n, currentTarget));
+      else nodes.forEach(n => currentTarget.parentNode.insertBefore(n, currentTarget.nextSibling)); // after
+      emmetPreviewNodes = nodes.filter(n => n.nodeType === 1);
+      emmetHtmlCache = html;
+      emmetHtmlPre.textContent = html;
+      emmetHtmlPre.style.display = 'block';
+    }
+
+    btnEmmetPreview.addEventListener('click', async () => {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      const html = await expandEmmetRequest();
+      if (!html) return;
+      applyEmmetPreview(html, emmetPosition.value);
+      showToast('Previsualizado en vivo — "Insertar" lo guarda en el layout');
+    });
+
+    btnEmmetInsert.addEventListener('click', async () => {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      let html = emmetHtmlCache;
+      if (!html) {
+        html = await expandEmmetRequest();
+        if (!html) return;
+        emmetHtmlCache = html;
+        emmetHtmlPre.textContent = html;
+        emmetHtmlPre.style.display = 'block';
+      }
+      const position = emmetPosition.value;
+      try {
+        const r = await fetch(BRIDGE_BASE + '/insert-html', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filePath: currentFilePath,
+            selector: currentSelector,
+            index: currentIndex,
+            html,
+            position
+          })
+        });
+        const j = await r.json();
+        if (r.ok && j.ok) {
+          showToast('Bloque insertado en ' + (j.file || currentFilePath) + ' ✅ — Hugo recarga solo', 'vi-toast success');
+          clearEmmetPreview();
+        } else {
+          showToast('Error: ' + (j.error || 'desconocido'));
+        }
+      } catch (err) {
+        showToast('No se pudo contactar con el puente (puerto 3000)');
+        console.error(err);
+      }
+    });
+
+    emmetInput.addEventListener('input', () => { if (emmetPreviewNodes.length || emmetHtmlCache) clearEmmetPreview(); });
+    emmetPosition.addEventListener('change', () => { if (emmetPreviewNodes.length || emmetHtmlCache) clearEmmetPreview(); });
 
     /* ------------------------------------------------------------------ */
     /* Modo inspección                                                    */

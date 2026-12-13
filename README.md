@@ -12,6 +12,7 @@ Navegador ──clic en elemento──▶ visual-inspector.js (Shadow DOM)
                                          │ POST /insert-html  { filePath, selector, index, html, position }
                                          │ POST /delete       { filePath, selector, index }
                                          │ POST /save-markdown { filePath, markdown }   (content/**/*.md)
+                                         │ POST /emmet         { abbreviation } → HTML expandido
                                         ▼
                               bridge.js (Node, :3000, CORS *)
                                         │ splice quirúrgico con offsets de parse5
@@ -55,6 +56,23 @@ npx devtools bridge
 ```
 
 Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para editar sus clases. **Guardar** escribe en el `layouts/` correspondiente.
+
+## Bloques nuevos con Emmet
+
+En el panel, sección **＋ Bloque nuevo (Emmet)**:
+
+1. Selecciona en la página el elemento de referencia (clic en modo inspección).
+2. Escribe la abreviatura (`sec>h2+p`, `ul>li*3`, `div.card>p`…).
+3. Elige la posición: **después del elemento** (por defecto), antes, dentro al final o dentro al inicio.
+4. **Previsualizar** inserta el HTML en vivo (se deshace al cerrar el panel o al cambiar la abreviatura); **Insertar** lo escribe en el layout vía `POST /insert-html` con las mismas guardas de siempre (rechaza `{{ }}`, plantillas intactas, sin path traversal).
+
+La expansión ocurre en el puente (`POST /emmet`, librería `emmet` en Node), no en el navegador. Los **snippets propios** son abreviaturas Emmet: por defecto `sec` → `section.container-max.section-py` (el tag `section` no se sobreescribe, para que tus snippets puedan usar `<section>` libremente), y el proyecto puede añadir los suyos en `devtools.config.json`:
+
+```json
+{ "emmet": { "snippets": { "hero": "section.container-max.section-py>h1+p" } } }
+```
+
+Si el elemento seleccionado está dentro de un `{{ range }}`, el panel avisa: el bloque se insertará en la plantilla compartida (afecta a todos los elementos del bucle). Regla de contenido: el bloque nuevo no lleva texto hardcodeado; los textos se editan en el `.md` de `content/`.
 
 ## Mapeo DOM → archivo
 

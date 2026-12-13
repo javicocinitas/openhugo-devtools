@@ -2,6 +2,15 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.4.0] - 2026-12-13
+
+### Añadido
+- **Bloques nuevos con Emmet en el panel** (sustituto determinista del asistente IA retirado en 0.3.0): seleccionas un elemento de la página, escribes una abreviatura (`sec>h2+p`, `ul>li*3`…) y eliges la posición (después/antes/dentro al final/dentro al inicio; por defecto **después** del elemento seleccionado). **Previsualizar** expande e inserta el HTML en vivo (deshaciendo al cerrar); **Insertar** lo manda a `POST /insert-html` con las guardas de siempre (rechaza `{{ }}`, `count({{)` intacto, anti-traversal).
+- Nuevo endpoint `POST /emmet { abbreviation } → { ok, html }`: la expansión ocurre en el puente con la librería `emmet` (nueva dependencia), no en el navegador. Rechaza abreviaturas vacías/inválidas (400) y HTML resultante con `{{ }}`.
+- Snippets propios como abreviaturas Emmet: por defecto solo `sec` → `section.container-max.section-py` (no se sobreescribe el tag `section`, para que los snippets del proyecto puedan usar `<section>` sin heredar clases); el proyecto puede añadir los suyos en `devtools.config.json` bajo `"emmet": { "snippets": { ... } }`.
+- Aviso en el panel cuando el elemento seleccionado está en una plantilla compartida (`{{ range }}`): el bloque se insertará en todos los elementos del bucle.
+- Tests: 4 nuevos (17 en total): expansión básica, snippet por defecto + extra de config, rechazos (vacío/inválida/`{{ }}`), y cadena `/emmet` → `/insert-html`.
+
 ## [0.3.0] - 2026-12-13
 
 ### Eliminado

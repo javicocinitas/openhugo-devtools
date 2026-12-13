@@ -279,3 +279,84 @@ test('POST /insert-html inserta dentro del elemento (append) y rechaza {{ }}', a
   assert.strictEqual(bad.status, 400);
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
+
+/* ------------------------------------------------------------------ */
+/* /emmet                                                              */
+/* ------------------------------------------------------------------ */
+
+test('POST /emmet expande abreviatura básica (ul>li*3 → 3 li)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/emmet', { abbreviation: 'ul>li*3' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.ok, true);
+  assert.strictEqual((r.body.html.match(/<li>/g) || []).length, 3);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /emmet aplica el snippet sec por defecto y los snippets extra de config', async () => {
+  const dir = makeProject();
+  const server = await createBridge({
+    layoutsDir: path.join(dir, 'layouts'),
+    port: 0,
+    host: '127.0.0.1',
+    emmetSnippets: { hero: 'section.hero>h1' }
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const r = await post(base, '/emmet', { abbreviation: 'sec>h2' });
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.html.includes('class="container-max section-py"'), 'snippet sec por defecto');
+  assert.ok(r.body.html.includes('<h2>'));
+
+  const r2 = await post(base, '/emmet', { abbreviation: 'hero' });
+  assert.strictEqual(r2.status, 200);
+  assert.ok(r2.body.html.includes('class="hero"'), 'snippet extra del proyecto');
+  assert.ok(!r2.body.html.includes('container-max'), 'el snippet extra no hereda clases del default');
+
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /emmet rechaza vacío, abreviatura inválida y HTML con {{ }}', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+
+  const empty = await post(base, '/emmet', { abbreviation: '   ' });
+  assert.strictEqual(empty.status, 400);
+
+  const invalid = await post(base, '/emmet', { abbreviation: '>>><' });
+  assert.strictEqual(invalid.status, 400);
+  assert.ok(invalid.body.error.includes('inválida'));
+
+  const tpl = await post(base, '/emmet', { abbreviation: 'a{ {{ .Title }} }' });
+  assert.strictEqual(tpl.status, 400);
+  assert.ok(tpl.body.error.includes('{{'));
+
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /emmet → /insert-html encadenados: el bloque expandido queda en el layout', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section class="py-16"><h1>Hola</h1></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+
+  const e = await post(base, '/emmet', { abbreviation: 'sec>h2+p' });
+  assert.strictEqual(e.status, 200);
+
+  const r = await post(base, '/insert-html', {
+    filePath: 'layouts/index.html',
+    selector: 'section',
+    index: 0,
+    html: e.body.html,
+    position: 'after'
+  });
+  assert.strictEqual(r.status, 200);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('class="container-max section-py"'));
+  assert.ok(after.includes('</section>\n<section class="container-max section-py">') || after.indexOf('container-max') > after.indexOf('<h1>Hola</h1>'));
+  assert.ok(after.includes('{{ define "main" }}')); // plantilla intacta
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});

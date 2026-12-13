@@ -6,6 +6,7 @@
  *            POST /delete        { filePath, selector, index }
  *            POST /insert-html   { filePath, selector, index, html, position? }
  *            POST /save-markdown { filePath, markdown }   (sólo .md dentro de content/)
+ *            POST /emmet         { abbreviation }         → HTML expandido (snippets propios vía config)
  *            GET /health · GET /visual-inspector.js
  *
  * Estrategia QUIRÚRGICA: localiza el elemento con cheerio + sourceCodeLocationInfo
@@ -23,6 +24,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const cheerio = require('cheerio');
+const { expandEmmet } = require('./emmet.js');
 
 const HOST = '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -432,10 +434,47 @@ async function handleSaveMarkdown(req, res, contentDir) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Endpoint POST /emmet  { abbreviation } → HTML expandido              */
+/* ------------------------------------------------------------------ */
+
+async function handleEmmet(req, res, emmetSnippets) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req, 16 * 1024));
+  } catch {
+    return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
+  }
+
+  const abbr = typeof body.abbreviation === 'string' ? body.abbreviation.trim() : '';
+  if (!abbr) {
+    return sendJson(res, 400, { ok: false, error: 'Falta el campo: abbreviation' });
+  }
+  if (abbr.length > 2000) {
+    return sendJson(res, 400, { ok: false, error: 'Abreviatura demasiado larga (máx. 2000 caracteres)' });
+  }
+
+  let html;
+  try {
+    html = expandEmmet(abbr, emmetSnippets);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: 'Abreviatura Emmet inválida: ' + String(err.message).split('\n')[0] });
+  }
+  if (!html || !html.trim()) {
+    return sendJson(res, 400, { ok: false, error: 'La abreviatura no produjo HTML' });
+  }
+  // Misma guarda que /insert-html: el bloque nuevo no puede meter plantillas Hugo
+  if (html.includes('{{')) {
+    return sendJson(res, 400, { ok: false, error: 'El HTML generado contiene {{ }} (plantilla Hugo). Quita el texto entre llaves de la abreviatura.' });
+  }
+
+  return sendJson(res, 200, { ok: true, html });
+}
+
+/* ------------------------------------------------------------------ */
 /* Servidor HTTP (exportable para tests)                               */
 /* ------------------------------------------------------------------ */
 
-function createBridge({ layoutsDir, staticDir, contentDir, port = 3000, host = HOST }) {
+function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port = 3000, host = HOST }) {
   const staticDirAbs = staticDir || path.resolve(path.dirname(layoutsDir), 'static');
   const contentDirAbs = contentDir || path.resolve(path.dirname(layoutsDir), 'content');
   const server = http.createServer(async (req, res) => {
@@ -472,6 +511,11 @@ function createBridge({ layoutsDir, staticDir, contentDir, port = 3000, host = H
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/emmet') {
+      await handleEmmet(req, res, emmetSnippets);
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/health') {
       return sendJson(res, 200, { ok: true, service: 'openhugo-devtools-bridge', port });
     }
@@ -505,15 +549,21 @@ function createBridge({ layoutsDir, staticDir, contentDir, port = 3000, host = H
   });
 }
 
-module.exports = { createBridge, selectorVariants, locateInHtml, findLayoutTarget, deleteNode, insertHtmlAt, resolveContentFile };
+module.exports = { createBridge, selectorVariants, locateInHtml, findLayoutTarget, deleteNode, insertHtmlAt, resolveContentFile, expandEmmet };
 
 if (require.main === module) {
   const projectRoot = process.cwd();
   const port = Number(process.env.DEVTOOLS_PORT || 3000);
+  let emmetSnippets = {};
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'devtools.config.json'), 'utf8'));
+    emmetSnippets = (cfg.emmet && cfg.emmet.snippets) || {};
+  } catch { /* sin config de emmet */ }
   createBridge({
     layoutsDir: path.join(projectRoot, 'layouts'),
     staticDir: path.join(projectRoot, 'static'),
     contentDir: path.join(projectRoot, 'content'),
+    emmetSnippets,
     port
   }).catch(err => {
     if (err.code === 'EADDRINUSE') {

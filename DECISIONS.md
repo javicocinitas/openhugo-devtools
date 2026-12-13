@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-13 — Emmet expande en el puente, no en el navegador; anclaje = elemento seleccionado, posición por defecto "after"
+- **Decisión:** `POST /emmet` ejecuta la librería `emmet` en Node dentro del puente; el cliente solo previsualiza en vivo e inserta vía `/insert-html`. El punto de anclaje es el elemento seleccionado con el inspector (mismo filePath+selector+index que para editar clases) y la posición por defecto es `after` ("a continuación de este bloque"), con before/append/prepend como opciones. Los snippets propios son abreviaturas Emmet (no HTML): por defecto solo `sec` → `section.container-max.section-py` — no se sobreescribe el tag `section` porque emmet compone snippets en cadena y los snippets del proyecto podrían heredar clases sin querer —; ampliables vía `devtools.config.json` (`emmet.snippets`).
+- **Motivo:** una sola copia de la dependencia (testeable con node:test), snippets del proyecto junto a la config, cero cambios en `baseof.html`, y expansión 100% determinista: el usuario escribe la estructura, la herramienta solo la traduce a HTML (sin generación automática que pueda romper la estructura, como pasaba con la IA).
+- **Consecuencia:** el HTML expandido pasa por las mismas guardas que cualquier `/insert-html` (rechaza `{{ }}`, `count({{)` intacto, anti-traversal). v0.4.0.
+
 ## 2026-12-13 — Se retira el asistente IA del panel (revoca las 3 decisiones de IA de 2026-12-12)
 - **Decisión:** desaparece `POST /ai`, la sección "✨ IA" del inspector y la config `ai.*` (v0.3.0). Los endpoints quirúrgicos que usaba — `/save`, `/delete`, `/insert-html`, `/save-markdown` — **se conservan** como base de herramientas deterministas: Emmet para construir bloques nuevos y un editor de `content/*.md` para los textos.
 - **Motivo:** un LLM generando HTML estructural y aplicándolo por splice comete errores de anidado/plantillas que no son asumibles en webs profesionales; además exponía un proxy con API key en localhost. Lo determinista (tú escribes la abreviatura o el texto, la herramienta ejecuta con las guardas de siempre) sustituye a la generación automática.
