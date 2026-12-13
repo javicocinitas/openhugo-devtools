@@ -166,7 +166,7 @@ test('sirve el cliente visual-inspector.js', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* /delete, /save-markdown y /ai (sin key)                             */
+/* /delete, /save-markdown e /insert-html                              */
 /* ------------------------------------------------------------------ */
 
 async function post(base, pathName, payload) {
@@ -277,15 +277,5 @@ test('POST /insert-html inserta dentro del elemento (append) y rechaza {{ }}', a
     filePath: 'layouts/index.html', selector: 'section', index: 0, html: '<p>{{ .Title }}</p>'
   });
   assert.strictEqual(bad.status, 400);
-  server.closeAllConnections && server.closeAllConnections(); server.close();
-});
-
-test('POST /ai sin API key devuelve 503 con mensaje claro', async () => {
-  const dir = makeProject();
-  const { server, base } = await startBridge(dir); // sin aiConfig
-  const r = await post(base, '/ai', { instruction: 'crea una sección' });
-  assert.strictEqual(r.status, 503);
-  assert.strictEqual(r.body.ok, false);
-  assert.ok(r.body.error.includes('API key'));
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });

@@ -125,7 +125,7 @@
     return 'layouts/_default/single.html';
   }
 
-  // .md de contenido asociado a la URL actual (para que la IA vea la relación layout ↔ contenido)
+  // .md de contenido asociado a la URL actual (lo usa el editor de content/ para enlazar página ↔ .md)
   function guessContentFile() {
     const p = window.location.pathname;
     if (p === '/') return 'content/_index.md';
@@ -209,9 +209,6 @@
       .vi-sep { border-top: 1px solid #e2e8f0; }
       .vi-block { display: flex; flex-direction: column; gap: 8px; }
       .vi-block-title { font-weight: 700; font-size: 11px; color: #334155; text-transform: uppercase; letter-spacing: 0.05em; }
-      .vi-textarea-ai { width: 100%; min-height: 52px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-family: inherit; font-size: 12px; resize: vertical; box-sizing: border-box; }
-      .vi-textarea-ai:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgb(37 99 235 / 0.1); }
-      .vi-preview { margin: 0; padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 170px; overflow-y: auto; color: #334155; }
     `;
     shadow.appendChild(style);
 
@@ -232,21 +229,6 @@
           <button class="vi-btn" id="vi-copy">Copiar</button>
           <button class="vi-btn primary" id="vi-save">Guardar</button>
         </div>
-        <div class="vi-sep"></div>
-        <div class="vi-block">
-          <div class="vi-block-title">✨ IA (Mistral)</div>
-          <div class="vi-plain" id="vi-ai-target">sin elemento seleccionado</div>
-          <textarea class="vi-textarea-ai" id="vi-ai-prompt" maxlength="500" placeholder='Ej: "crea una sección después de esta con título y botón" · "borra este elemento" · "pon esta imagen con alt" · "cambia el subtítulo del hero"'></textarea>
-          <div class="vi-actions">
-            <button class="vi-btn primary" id="vi-ai-ask">Preguntar a la IA</button>
-          </div>
-          <pre class="vi-preview" id="vi-ai-proposal" style="display:none"></pre>
-          <div class="vi-actions" id="vi-ai-apply" style="display:none">
-            <button class="vi-btn" id="vi-ai-preview">Previsualizar</button>
-            <button class="vi-btn success" id="vi-ai-apply-btn">Aplicar</button>
-            <button class="vi-btn" id="vi-ai-discard">Descartar</button>
-          </div>
-        </div>
       </div>
       <div class="vi-toast" id="vi-toast">Guardado en disco ✅</div>
     `;
@@ -265,17 +247,6 @@
     const btnSave = $('#vi-save');
     const btnClose = $('#vi-close');
     const toast = $('#vi-toast');
-
-    const aiTarget = $('#vi-ai-target');
-    const aiPrompt = $('#vi-ai-prompt');
-    const btnAiAsk = $('#vi-ai-ask');
-    const aiProposal = $('#vi-ai-proposal');
-    const aiApplyRow = $('#vi-ai-apply');
-    const btnAiPreview = $('#vi-ai-preview');
-    const btnAiApply = $('#vi-ai-apply-btn');
-    const btnAiDiscard = $('#vi-ai-discard');
-    let currentProposal = null;
-    let previewState = null; // { kind, nodes: [], hidden: bool, prevClasses }
 
     /* ------------------------------------------------------------------ */
     /* Resaltado de clases por categoría                                */
@@ -388,10 +359,6 @@
       textarea.value = originalClasses;
       syncHighlight();
       textarea.focus();
-      if (aiTarget) {
-        aiTarget.textContent = 'target: ' + currentFilePath + ' · ' + currentSelector + '[' + currentIndex + '] · md: ' + guessContentFile();
-      }
-
       showPanel();
       // Al abrirse el panel, el modo inspección queda oculto/pausado
       pauseInspection();
@@ -447,158 +414,6 @@
         showToast('No se pudo contactar con el puente (puerto 3000)');
         console.error(err);
       }
-    });
-
-    /* ------------------------------------------------------------------ */
-    /* Asistente IA (Mistral vía puente): propone → previsualiza → aplica */
-    /* ------------------------------------------------------------------ */
-
-    function clearPreview() {
-      if (!previewState) return;
-      if (previewState.nodes) for (const n of previewState.nodes) n.remove();
-      if (previewState.hidden && currentTarget) currentTarget.style.display = '';
-      if (previewState.prevClasses != null && currentTarget) currentTarget.className = previewState.prevClasses;
-      previewState = null;
-    }
-
-    function hideProposal() {
-      clearPreview();
-      currentProposal = null;
-      aiProposal.style.display = 'none';
-      aiApplyRow.style.display = 'none';
-    }
-
-    btnAiAsk.addEventListener('click', async () => {
-      const instruction = aiPrompt.value.trim();
-      if (!instruction) { showToast('Escribe primero una instrucción'); return; }
-      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
-      btnAiAsk.disabled = true;
-      btnAiAsk.textContent = 'Pensando…';
-      hideProposal();
-      try {
-        const r = await fetch(BRIDGE_BASE + '/ai', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            instruction,
-            filePath: currentFilePath,
-            selector: currentSelector,
-            index: currentIndex,
-            contentFile: guessContentFile()
-          })
-        });
-        const j = await r.json();
-        if (r.ok && j.ok) {
-          currentProposal = j.proposal;
-          const p = j.proposal || {};
-          let resumen = p.action || 'reply';
-          if (p.action === 'insert') resumen = `insertar HTML (${p.position || 'after'}) en ${p.filePath || currentFilePath}`;
-          if (p.action === 'delete') resumen = `borrar ${p.selector || currentSelector} de ${p.filePath || currentFilePath}`;
-          if (p.action === 'classes') resumen = `clases → "${p.newClasses || ''}"`;
-          if (p.action === 'markdown') resumen = `editar ${p.filePath}`;
-          if (p.action === 'reply') resumen = p.message || '(respuesta)';
-          aiProposal.style.display = 'block';
-          aiProposal.textContent = resumen + '\n\n' + JSON.stringify(p, null, 2);
-          aiApplyRow.style.display = p.action && p.action !== 'reply' ? 'flex' : 'none';
-          btnAiPreview.style.display = (p.action === 'insert' || p.action === 'delete' || p.action === 'classes') ? '' : 'none';
-          showToast('Propuesta recibida (' + (j.model || 'mistral') + ')');
-        } else {
-          showToast('Error: ' + (j.error || 'desconocido'));
-        }
-      } catch (err) {
-        showToast('No se pudo contactar con el puente (puerto 3000)');
-        console.error(err);
-      } finally {
-        btnAiAsk.disabled = false;
-        btnAiAsk.textContent = 'Preguntar a la IA';
-      }
-    });
-
-    btnAiPreview.addEventListener('click', () => {
-      if (!currentProposal || !currentTarget) return;
-      clearPreview();
-      const p = currentProposal;
-      if (p.action === 'insert' && p.html) {
-        const pos = p.position || 'after';
-        if (pos === 'append') currentTarget.insertAdjacentHTML('beforeend', p.html);
-        else if (pos === 'prepend') currentTarget.insertAdjacentHTML('afterbegin', p.html);
-        else if (pos === 'before') currentTarget.insertAdjacentHTML('beforebegin', p.html);
-        else currentTarget.insertAdjacentHTML('afterend', p.html);
-        // referencia a los nodos insertados para poder deshacer la preview
-        let node = pos === 'append' ? currentTarget.lastElementChild
-          : pos === 'prepend' ? currentTarget.firstElementChild
-          : pos === 'before' ? currentTarget.previousElementSibling
-          : currentTarget.nextElementSibling;
-        previewState = { kind: 'insert', nodes: node ? [node] : [] };
-        showToast('Previsualización aplicada (usa Aplicar para guardar o Descartar para volver atrás)');
-      } else if (p.action === 'delete') {
-        previewState = { kind: 'delete', hidden: true };
-        currentTarget.style.display = 'none';
-        showToast('El elemento se ocultaría (Aplicar = borrar del layout)');
-      } else if (p.action === 'classes' && p.newClasses !== undefined) {
-        previewState = { kind: 'classes', prevClasses: currentTarget.className };
-        currentTarget.className = p.newClasses;
-        showToast('Clases previsualizadas');
-      }
-    });
-
-    btnAiApply.addEventListener('click', async () => {
-      if (!currentProposal) return;
-      const p = currentProposal;
-      const filePath = p.filePath || currentFilePath;
-      const selector = p.selector || currentSelector;
-      const index = p.index !== undefined ? p.index : currentIndex;
-      try {
-        let r, j, endpoint;
-        if (p.action === 'insert') {
-          endpoint = '/insert-html';
-          r = await fetch(BRIDGE_BASE + endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filePath, selector, index, html: p.html, position: p.position || 'after' })
-          });
-          j = await r.json();
-        } else if (p.action === 'delete') {
-          r = await fetch(BRIDGE_BASE + '/delete', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filePath, selector, index })
-          });
-          j = await r.json();
-        } else if (p.action === 'classes') {
-          r = await fetch(BRIDGE_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filePath, selector, index, matchCount: currentMatchCount, newClasses: p.newClasses })
-          });
-          j = await r.json();
-          if (r.ok && j.ok) { textarea.value = p.newClasses; originalClasses = p.newClasses; syncHighlight(); }
-        } else if (p.action === 'markdown') {
-          r = await fetch(BRIDGE_BASE + '/save-markdown', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filePath: p.filePath, markdown: p.markdown })
-          });
-          j = await r.json();
-        } else {
-          showToast('Nada que aplicar (era una respuesta)');
-          return;
-        }
-        if (r.ok && j.ok) {
-          showToast('Aplicado y guardado ✅ (' + (j.file || p.filePath || '') + ') — Hugo recarga solo', 'vi-toast success');
-          hideProposal();
-        } else {
-          showToast('Error: ' + (j.error || 'desconocido'));
-        }
-      } catch (err) {
-        showToast('No se pudo contactar con el puente (puerto 3000)');
-        console.error(err);
-      }
-    });
-
-    btnAiDiscard.addEventListener('click', () => {
-      hideProposal();
-      showToast('Propuesta descartada, nada cambiado');
     });
 
     /* ------------------------------------------------------------------ */

@@ -2,7 +2,11 @@
  * bridge.js — openhugo-devtools
  *
  * Puente local entre el Inspector Visual y los archivos de Hugo.
- * POST /save: { filePath, selector, index, newClasses, matchCount? }
+ * Endpoints: POST /save          { filePath, selector, index, newClasses, matchCount? }
+ *            POST /delete        { filePath, selector, index }
+ *            POST /insert-html   { filePath, selector, index, html, position? }
+ *            POST /save-markdown { filePath, markdown }   (sólo .md dentro de content/)
+ *            GET /health · GET /visual-inspector.js
  *
  * Estrategia QUIRÚRGICA: localiza el elemento con cheerio + sourceCodeLocationInfo
  * (offsets de parse5) y reemplaza SOLO el atributo class en el texto original.
@@ -22,10 +26,6 @@ const cheerio = require('cheerio');
 
 const HOST = '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
-
-const MISTRAL_DEFAULT_BASE = 'https://api.mistral.ai/v1';
-const MISTRAL_DEFAULT_MODEL = 'mistral-medium-latest';
-const AI_TIMEOUT_MS = 45000;
 
 /* ------------------------------------------------------------------ */
 /* Utilidades                                                         */
@@ -432,153 +432,12 @@ async function handleSaveMarkdown(req, res, contentDir) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Endpoint POST /ai — proxy a Mistral (la key nunca sale del puente)  */
-/* ------------------------------------------------------------------ */
-
-const AI_SYSTEM_PROMPT = [
-  'Eres el asistente de edición de un sitio personal hecho con Hugo (estático, Tailwind CSS v4).',
-  'Layouts en layouts/ (plantillas Hugo con {{ }}), contenido en content/ como Markdown con frontmatter TOML entre +++.',
-  'El usuario selecciona un elemento en un inspector visual y te da una instrucción en español.',
-  'Responde ÚNICAMENTE con un objeto JSON válido, sin texto fuera del JSON, con UNO de estos esquemas:',
-  '- Insertar HTML en un layout: {"action":"insert","filePath":"layouts/...","selector":"...","index":0,"position":"after","html":"<...>"} (position: after|before|append|prepend)',
-  '- Borrar el elemento seleccionado: {"action":"delete","filePath":"layouts/...","selector":"...","index":0}',
-  '- Cambiar las clases de un elemento: {"action":"classes","filePath":"layouts/...","selector":"...","index":0,"newClasses":"..."}',
-  '- Editar o crear un archivo Markdown de contenido: {"action":"markdown","filePath":"content/...","markdown":"..."} (contenido COMPLETO del archivo, frontmatter incluido)',
-  '- Solo responder (no hay cambio que aplicar): {"action":"reply","message":"..."}',
-  'Reglas: usa clases Tailwind v4 y las utilidades del proyecto (btn, btn-primary, btn-secondary, btn-ghost, btn-sm, btn-md, btn-lg, card, card-body, badge, badge-primary, badge-neutral, badge-accent, container-max, section-py).',
-  'NUNCA incluyas plantillas Hugo {{ }} dentro del html insertado. filePath/selector deben ser exactamente los del contexto. Textos en español. HTML compacto.',
-  'Al proponer "delete": el elemento puede contener {{ .Content }} o bucles {{ range }}…; el puente permite borrarlo si las plantillas de bloque quedan balanceadas. Si la instrucción pide quitar un texto que vive en el .md (frontmatter o cuerpo), usa "markdown" en vez de borrar el bloque del layout.'
-].join('\n');
-
-function aiUserPrompt(body, layoutExcerpt, contentMd) {
-  const lines = [`INSTRUCCIÓN DEL USUARIO: ${body.instruction}`];
-  if (body.filePath && body.selector !== undefined) {
-    lines.push(`ELEMENTO SELECCIONADO: filePath=${body.filePath} selector=${body.selector} index=${body.index || 0}`);
-  }
-  if (layoutExcerpt) {
-    lines.push('LAYOUT (extracto alrededor del elemento):', '```html', layoutExcerpt, '```');
-  }
-  if (contentMd) {
-    lines.push(`CONTENIDO MARKDOWN (${body.contentFile}):`, '```md', contentMd, '```');
-  }
-  lines.push('Propuesta JSON:');
-  return lines.join('\n');
-}
-
-/** Extracto del layout alrededor del nodo localizado (para no mandar el archivo entero). */
-function layoutExcerptAround(target, radius = 2500) {
-  const loc = target.node.sourceCodeLocation;
-  const start = Math.max(0, (loc.startOffset != null ? loc.startOffset : loc.startTag.startOffset) - radius);
-  const end = Math.min(target.html.length, (loc.endOffset != null ? loc.endOffset : loc.startTag.endOffset) + radius);
-  return target.html.slice(start, end);
-}
-
-async function handleAi(req, res, ctx) {
-  let body;
-  try {
-    body = JSON.parse(await readBody(req, 1024 * 1024));
-  } catch {
-    return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
-  }
-
-  const { instruction } = body;
-  if (!instruction || typeof instruction !== 'string') {
-    return sendJson(res, 400, { ok: false, error: 'Falta el campo: instruction' });
-  }
-
-  const ai = ctx.aiConfig || {};
-  const apiKey = ai.apiKey || process.env.MISTRAL_API_KEY;
-  if (!apiKey) {
-    return sendJson(res, 503, {
-      ok: false,
-      error: 'Falta la API key de Mistral. Añádela en devtools.config.json como { "ai": { "apiKey": "..." } } o usa la variable de entorno MISTRAL_API_KEY.'
-    });
-  }
-  const baseUrl = (ai.baseUrl || MISTRAL_DEFAULT_BASE).replace(/\/$/, '');
-  const model = ai.model || MISTRAL_DEFAULT_MODEL;
-
-  // Contexto: extracto del layout alrededor del elemento y, si se indica, el .md
-  let layoutExcerpt = null;
-  let targetInfo = null;
-  if (body.filePath && typeof body.selector === 'string') {
-    const t = findLayoutTarget(ctx.layoutsDir, body.filePath, body.selector, body.index || 0);
-    if (!t.error) {
-      layoutExcerpt = layoutExcerptAround(t);
-      targetInfo = { filePath: body.filePath, selector: t.usedSelector, index: body.index || 0, file: path.relative(ctx.layoutsDir, t.file).split(path.sep).join('/') };
-    }
-  }
-  let contentMd = null;
-  if (body.contentFile) {
-    const c = resolveContentFile(body.contentFile, ctx.contentDir);
-    if (!c.error && fs.existsSync(c.abs)) {
-      contentMd = fs.readFileSync(c.abs, 'utf8').slice(0, 6000);
-    }
-  }
-
-  const messages = [
-    { role: 'system', content: AI_SYSTEM_PROMPT },
-    { role: 'user', content: aiUserPrompt(body, layoutExcerpt, contentMd) }
-  ];
-
-  let completion;
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), AI_TIMEOUT_MS);
-    const resp = await fetch(baseUrl + '/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + apiKey
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        response_format: { type: 'json_object' },
-        temperature: 0.2,
-        max_tokens: 2500
-      }),
-      signal: ctrl.signal
-    });
-    clearTimeout(timer);
-    const data = await resp.json();
-    if (!resp.ok) {
-      const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
-      const friendly = resp.status === 401 ? `API key inválida o sin permisos (${msg})` : msg;
-      return sendJson(res, 502, { ok: false, error: `Mistral devolvió un error: ${friendly}` });
-    }
-    completion = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-  } catch (err) {
-    return sendJson(res, 502, { ok: false, error: 'No se pudo llamar a Mistral: ' + err.message });
-  }
-
-  if (!completion) {
-    return sendJson(res, 502, { ok: false, error: 'Mistral devolvió una respuesta vacía' });
-  }
-
-  let proposal;
-  try {
-    proposal = JSON.parse(completion.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim());
-  } catch {
-    return sendJson(res, 502, { ok: false, error: 'La respuesta de Mistral no era JSON válido', raw: completion.slice(0, 500) });
-  }
-
-  return sendJson(res, 200, {
-    ok: true,
-    model,
-    proposal,
-    target: targetInfo,
-    contentFile: body.contentFile || null
-  });
-}
-
-/* ------------------------------------------------------------------ */
 /* Servidor HTTP (exportable para tests)                               */
 /* ------------------------------------------------------------------ */
 
-function createBridge({ layoutsDir, staticDir, contentDir, aiConfig, port = 3000, host = HOST }) {
+function createBridge({ layoutsDir, staticDir, contentDir, port = 3000, host = HOST }) {
   const staticDirAbs = staticDir || path.resolve(path.dirname(layoutsDir), 'static');
   const contentDirAbs = contentDir || path.resolve(path.dirname(layoutsDir), 'content');
-  const ctx = { layoutsDir, staticDir: staticDirAbs, contentDir: contentDirAbs, aiConfig };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${host}:${port}`);
 
@@ -613,13 +472,8 @@ function createBridge({ layoutsDir, staticDir, contentDir, aiConfig, port = 3000
       return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/ai') {
-      await handleAi(req, res, ctx);
-      return;
-    }
-
     if (req.method === 'GET' && url.pathname === '/health') {
-      return sendJson(res, 200, { ok: true, service: 'openhugo-devtools-bridge', port, ai: Boolean((aiConfig && aiConfig.apiKey) || process.env.MISTRAL_API_KEY) });
+      return sendJson(res, 200, { ok: true, service: 'openhugo-devtools-bridge', port });
     }
 
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/visual-inspector.js') {
@@ -656,16 +510,10 @@ module.exports = { createBridge, selectorVariants, locateInHtml, findLayoutTarge
 if (require.main === module) {
   const projectRoot = process.cwd();
   const port = Number(process.env.DEVTOOLS_PORT || 3000);
-  let aiConfig = {};
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'devtools.config.json'), 'utf8'));
-    aiConfig = cfg.ai || {};
-  } catch { /* sin config de IA */ }
   createBridge({
     layoutsDir: path.join(projectRoot, 'layouts'),
     staticDir: path.join(projectRoot, 'static'),
     contentDir: path.join(projectRoot, 'content'),
-    aiConfig,
     port
   }).catch(err => {
     if (err.code === 'EADDRINUSE') {

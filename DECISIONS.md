@@ -1,29 +1,34 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-13 — Se retira el asistente IA del panel (revoca las 3 decisiones de IA de 2026-12-12)
+- **Decisión:** desaparece `POST /ai`, la sección "✨ IA" del inspector y la config `ai.*` (v0.3.0). Los endpoints quirúrgicos que usaba — `/save`, `/delete`, `/insert-html`, `/save-markdown` — **se conservan** como base de herramientas deterministas: Emmet para construir bloques nuevos y un editor de `content/*.md` para los textos.
+- **Motivo:** un LLM generando HTML estructural y aplicándolo por splice comete errores de anidado/plantillas que no son asumibles en webs profesionales; además exponía un proxy con API key en localhost. Lo determinista (tú escribes la abreviatura o el texto, la herramienta ejecuta con las guardas de siempre) sustituye a la generación automática.
+- **Consecuencia:** las entradas de IA de 2026-12-12 quedan revocadas (marcadas abajo). La regla de contenido (textos en `content/`, layouts sin texto hardcodeado) se mantiene y pasa a cumplirse con el editor de content, no con la IA.
+
 ## 2026-12-12 — /delete usa guarda de "plantillas balanceadas", no de "count({{) igual"
 - **Decisión:** al borrar un nodo se permite eliminar `{{ ... }}` que contenga (p. ej. `{{ .Content }}`); solo se bloquea si dentro del nodo hay aperturas de bloque (`{{ if }}`/`{{ range }}`/`{{ with }}`…) sin su `{{ end }}` correspondiente, porque eso rompería la plantilla.
 - **Motivo:** la guarda estricta de `count({{)` impedía borrar secciones legítimas que imprimen contenido (la home con `{{ .Content }}` daba error al intentar "elimina esta sección").
-- **Consecuencia:** `/save` y `/insert-html` mantienen la guarda estricta; `/delete` usa balance de bloques. El prompt de la IA incluye la regla para que proponga `markdown` cuando el texto a quitar vive en el `.md`.
+- **Consecuencia:** `/save` y `/insert-html` mantienen la guarda estricta; `/delete` usa balance de bloques.
 
-## 2026-12-12 — La IA nunca escribe directo: propone → el usuario previsualiza → aplica con guardas
+## 2026-12-12 — La IA nunca escribe directo: propone → el usuario previsualiza → aplica con guardas (REVOCADA 2026-12-13)
 - **Decisión:** `POST /ai` solo devuelve una propuesta JSON; la escritura ocurre por los endpoints quirúrgicos existentes (`/insert-html`, `/delete`, `/save`, `/save-markdown`) solo tras confirmación del usuario, con previsualización en vivo opcional.
 - **Motivo:** un LLM puede equivocarse en el HTML; el splice por offsets + la guarda `count({{)` + el anti-traversal garantizan que un error de la IA no corrompa los layouts. El humano queda en el bucle.
 - **Consecuencia:** el flujo del panel es "Preguntar → Previsualizar → Aplicar/Descartar"; el puente jamá llama a Mistral con efecto lateral.
 
-## 2026-12-12 — La API key de Mistral vive solo en el puente (proxy), nunca en el cliente
+## 2026-12-12 — La API key de Mistral vive solo en el puente (proxy), nunca en el cliente (REVOCADA 2026-12-13)
 - **Decisión:** la key se lee en `bridge.js` desde `devtools.config.json` (`ai.apiKey`, archivo en `.gitignore`) o la variable `MISTRAL_API_KEY`; el navegador solo manda la instrucción a `POST /ai`.
 - **Motivo:** el JS del inspector se sirve por HTTP y es visible; una key en el cliente sería una key pública.
 - **Consecuencia:** `devtools.config.json` está en `.gitignore` de proyecto y paquete; `GET /health` expone solo `ai: true/false`, nunca la key.
 
-## 2026-12-12 — medium en el panel, large en el agente de código
+## 2026-12-12 — medium en el panel, large en el agente de código (REVOCADA 2026-12-13: sin IA en el panel, solo queda large en el agente)
 - **Decisión:** modelo por defecto del panel `mistral-medium-latest` (configurable en `devtools.config.json`); OpenCode se queda con large para arquitectura.
 - **Motivo:** en el panel se itera mucho (cada llamada = latencia + coste); medium responde rápido y barato. Las tareas grandes van al agente.
 - **Consecuencia:** el modelo del panel se cambia editando un JSON, sin tocar código.
 
 ## 2026-12-12 — Layouts sin texto hardcodeado: los textos viven en content/ (frontmatter + cuerpo MD)
 - **Decisión:** los layouts solo imprimen variables (`{{ .Params... }}`, `{{ .Content }}`, `{{ .Site... }}`); los textos editables van en los `.md` de `content/`.
-- **Motivo:** separar contenido de presentación permite editar textos sin tocar plantillas, y prepara idiomas (un `content/` por lengua) y edición vía IA sobre los `.md`.
-- **Consecuencia:** la home lee hero/secciones/botones del frontmatter de `content/_index.md` y imprime `{{ .Content }}`; la IA recibe ambos archivos (layout + md) como contexto para mantener la relación.
+- **Motivo:** separar contenido de presentación permite editar textos sin tocar plantillas, y prepara idiomas (un `content/` por lengua) y la edición de textos desde el panel (editor de content sobre los `.md`).
+- **Consecuencia:** la home lee hero/secciones/botones del frontmatter de `content/_index.md` y imprime `{{ .Content }}`; el inspector enlaza cada URL con su `.md` (`guessContentFile`) para que el editor de content sepa qué archivo abrir.
 
 Cada entrada: fecha, decisión, motivo, consecuencia.
 

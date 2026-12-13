@@ -2,6 +2,12 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.3.0] - 2026-12-13
+
+### Eliminado
+- **Asistente IA del panel (Mistral)**: fuera `POST /ai`, la sección "✨ IA" del inspector, el bloque `ai` de `devtools.config.example.json` y el flag `ai` de `GET /health`. Motivo: generaba HTML estructural con errores de anidado/plantillas no asumibles en webs profesionales, y exponía un proxy con API key. Los endpoints de aplicación que usaba se **conservan** como base de herramientas deterministas (Emmet para bloques nuevos, editor de `content/` para textos): `POST /save`, `/delete`, `/insert-html`, `/save-markdown`.
+- Test del endpoint `/ai` eliminado (13 tests en total).
+
 ## [0.2.0] - 2026-12-12
 
 ### Corregido
