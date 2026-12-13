@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-13 — Cierre del experimento: no habrá generación automática (IA) en el flujo de edición; el valor está en las herramientas deterministas
+- **Decisión:** tras probar el asistente IA del panel (v0.2.0) y retirarlo (v0.3.0), el flujo definitivo es 100% determinista: inspector de clases con splice quirúrgico, Emmet para bloques nuevos (v0.4.0) y editor de `content/` (v0.5.0). No volverá a entrar un LLM como capa que propone/escribe estructura o HTML en los layouts.
+- **Motivo:** un LLM proponiendo cambios estructurales comete errores de anidado/plantillas que no son asumibles en webs profesionales, y cada propuesta hay que auditarla a mano; las herramientas deterministas ejecutan exactamente lo que el usuario escribe, con guardas (anti-traversal, `{{ }}` intactos, validación de frontmatter), y son auditables.
+- **Consecuencia:** si en el futuro se quiere IA en este flujo, que sea sólo como chat aparte (responder, no escribir archivos), nunca como escritor. Tags: v0.3.0 / v0.4.0 / v0.5.0.
+
 ## 2026-12-13 — Editor de content servido por el puente; frontmatter TOML validado antes de escribir; undo en memoria de un paso
 - **Decisión:** el editor de `.md` vive en `GET /content` servido por el puente (fuera del panel de 340px, para escribir con espacio); también se abre desde el panel con el `.md` de la página actual (`?path=…`). Antes de escribir, `POST /save-markdown` valida el frontmatter TOML (`+++`) con `smol-toml`: si está roto, 400 y el archivo intacto. El YAML (`---`) no se valida en el puente. `POST /undo-markdown` restaura sólo la última versión previa (en memoria; archivo nuevo → se borra).
 - **Motivo:** un frontmatter roto rompe el build de Hugo y es difícil de rastrear desde la UI; validar antes de escribir muestra el error exacto en el editor. El undo en memoria evita llenar `content/` de `.bak` (el proyecto ya tiene git para historia larga).
