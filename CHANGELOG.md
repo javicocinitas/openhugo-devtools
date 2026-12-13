@@ -2,6 +2,11 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.6.3] - 2026-12-13
+
+### Corregido
+- **El botón flotante del inspector desaparecía**: un `console.log` de depuración aún referenciaba `hierEl` (variable eliminada en 0.6.2) → `ReferenceError` dentro de `buildUI()` → el botón nunca se creaba. Eliminada la referencia; verificado en navegador real (consola limpia, botón presente, panel abre con pestañas y copia de clases correcta).
+
 ## [0.6.2] - 2026-12-13
 
 ### Corregido

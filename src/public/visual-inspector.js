@@ -359,7 +359,7 @@
     }
 
     console.log('[visual-inspector] Elementos del panel obtenidos:', {
-      panelEl: !!panelEl, fileEl: !!fileEl, hierEl: !!hierEl,
+      panelEl: !!panelEl, fileEl: !!fileEl,
       textarea: !!textarea, btnClose: !!btnClose, btnSave: !!btnSave
     });
 
