@@ -73,22 +73,6 @@
     return 0;
   }
 
-  function getHierarchy(el) {
-    const parts = [];
-    let current = el;
-    while (current && current !== document.body && current.nodeType === 1) {
-      let label = current.tagName.toLowerCase();
-      if (current.id) label += '#' + current.id;
-      if (current.className && typeof current.className === 'string') {
-        const first = current.className.trim().split(/\s+/)[0];
-        if (first) label += '.' + first;
-      }
-      parts.unshift(label);
-      current = current.parentElement;
-    }
-    return parts.join(' › ');
-  }
-
   // Etiqueta corta del elemento SOLO (sin padres): tag#id.primeraClase
   function shortLabel(el) {
     let label = el.tagName.toLowerCase();
@@ -98,14 +82,6 @@
       if (first) label += '.' + first;
     }
     return label;
-  }
-
-  // El editor de clases muestra UNA clase por línea; al aplicar/guardar se vuelven a unir con espacios
-  function classesToLines(s) {
-    return String(s || '').trim().split(/\s+/).filter(Boolean).join('\n');
-  }
-  function linesToClasses(s) {
-    return String(s || '').trim().split(/\s+/).filter(Boolean).join(' ');
   }
 
   function detectCurrentFile(el) {
@@ -183,8 +159,7 @@
       .vi-body { padding: 18px 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
       .vi-plain { font-family: ui-monospace, monospace; font-size: 12px; color: #64748b; word-break: break-all; line-height: 1.5; }
       .vi-plain strong { color: #334155; font-weight: 600; }
-      .vi-code-wrap { position: relative; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff; }
-      .vi-code-wrap:focus-within { border-color: #2563eb; box-shadow: 0 0 0 3px rgb(37 99 235 / 0.1); }
+      .vi-code-wrap { position: relative; border: none; border-radius: 8px; background: #ffffff; }
       .vi-highlight, .vi-textarea {
         width: 100%; min-height: 110px; margin: 0; padding: 0;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -265,7 +240,6 @@
           <button class="vi-tab" data-tab="textos">Textos</button>
         </div>
         <div class="vi-tab-page show" data-tab="estilo">
-          <div class="vi-plain" id="vi-hierarchy">body &gt; ...</div>
           <div class="vi-code-wrap">
           <pre class="vi-highlight" id="vi-highlight" aria-hidden="true"></pre>
           <textarea class="vi-textarea" id="vi-classes" spellcheck="false"></textarea>
@@ -313,7 +287,6 @@
 
     const panelEl = $('#' + PANEL_ID);
     const fileEl = $('#vi-file');
-    const hierEl = $('#vi-hierarchy');
     const countEl = $('#vi-count');
     const textarea = $('#vi-classes');
     const highlightEl = $('#vi-highlight');
@@ -367,19 +340,16 @@
     }
 
     function renderHighlight(text) {
-      // una clase por línea (cada línea = un <div> para que cuadre con el textarea)
+      const tokens = text.split(/(\s+)/); // conserva espacios
       let html = '';
-      for (const line of String(text).split('\n')) {
-        let lineHtml = '';
-        for (const tok of line.split(/(\s+)/)) {
-          if (!tok || /^\s+$/.test(tok)) continue;
-          const { variant, base, cat } = classCategory(tok);
-          lineHtml += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
-                      `<span class="${cat}">${escapeHtml(base)}</span>`;
-        }
-        html += '<div>' + (lineHtml || '&nbsp;') + '</div>';
+      for (const tok of tokens) {
+        if (!tok || /^\s+$/.test(tok)) { html += escapeHtml(tok); continue; }
+        const { variant, base, cat } = classCategory(tok);
+        html += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
+                `<span class="${cat}">${escapeHtml(base)}</span>`;
       }
-      highlightEl.innerHTML = html;
+      // espacio extra final para que el alto cuadre con el textarea
+      highlightEl.innerHTML = html + '\n';
     }
 
     function syncHighlight() {
@@ -447,9 +417,6 @@
 
       fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
       refEl.textContent = shortLabel(el);
-      // En la pestaña Estilo sólo mostramos los PADRES (el elemento ya está en la cabecera)
-      const hierParts = getHierarchy(el).split(' › ');
-      hierEl.textContent = hierParts.length > 1 ? hierParts.slice(0, -1).join(' › ') : '(raíz)';
       // ¿Cuántas instancias hay en el DOM? (p. ej. dentro de un {{ range }})
       let matchCount = 1;
       try { matchCount = document.querySelectorAll(currentSelector).length || 1; } catch { /* selector inválido en DOM */ }
@@ -459,7 +426,7 @@
       emmetTarget.textContent = currentFilePath + ' · ' + currentSelector +
         (matchCount > 1 ? ' — plantilla compartida (' + matchCount + ' elementos)' : '');
       mdFileEl.textContent = guessContentFile();
-      textarea.value = classesToLines(originalClasses);
+      textarea.value = originalClasses;
       syncHighlight();
       textarea.focus();
       showPanel();
@@ -495,7 +462,7 @@
     });
 
     textarea.addEventListener('input', () => {
-      if (currentTarget) currentTarget.className = linesToClasses(textarea.value);
+      if (currentTarget) currentTarget.className = textarea.value;
       syncHighlight();
     });
 
@@ -505,7 +472,7 @@
     });
 
     btnUndo.addEventListener('click', () => {
-      textarea.value = classesToLines(originalClasses);
+      textarea.value = originalClasses;
       if (currentTarget) currentTarget.className = originalClasses;
       syncHighlight();
     });
@@ -516,7 +483,7 @@
 
     btnSave.addEventListener('click', async () => {
       if (!currentTarget) return;
-      const newClasses = linesToClasses(textarea.value);
+      const newClasses = textarea.value.trim();
       try {
         const response = await fetch(BRIDGE_URL, {
           method: 'POST',

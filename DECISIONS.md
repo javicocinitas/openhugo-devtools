@@ -1,6 +1,11 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
-## 2026-12-13 — Panel: sin duplicaciones ni iconos; editor de clases con una clase por línea
+## 2026-12-13 — El selector puede cruzar archivos (baseof ↔ página): se prueban variantes recortando padres por la izquierda
+- **Decisión:** `selectorVariants` añade, tras las variantes `:nth-child`, recortes del selector por la izquierda (`div > section > div` → `section > div` → `div`), de más a menos específico, para localizar elementos cuyo camino cruza `baseof.html`/partials y la página.
+- **Motivo:** con el envoltorio `main > div` en `baseof.html`, seleccionar un `div` dentro de una `section` daba 404 "no se encontró el elemento en ningún layout" porque ningún archivo contiene el selector completo.
+- **Consecuencia:** el archivo destino se sigue eligiendo probando primero el archivo pedido y luego todo `layouts/**`; el recorte sólo se usa si el selector completo no aparece en ninguno. v0.6.2 (junto a los retoques del panel: sin jerarquía en la pestaña, textarea sin borde y de una línea, como estaba antes).
+
+## 2026-12-13 — Panel: sin duplicaciones ni iconos; editor de clases con una clase por línea (REVERTIDO en 0.6.2: el usuario prefiere el editor de una línea como antes)
 - **Decisión:** la cabecera muestra sólo el elemento corto y la pestaña Estilo sólo sus padres (sin repetir el elemento); el botón "Copiar ref" es pequeño y sin icono; el aviso de plantilla compartida es texto regular "Cambio múltiple (N elementos)"; sin emojis en toasts. El editor de clases usa fondo blanco, sin padding, semibold 14px y **una clase por línea** (el textarea trabaja con `\n` entre clases; `linesToClasses()` las une con espacios al aplicar/guardar, así el resaltado y el textarea siempre cuadran línea a línea).
 - **Motivo:** el panel es herramienta personal de trabajo: menos ruido visual, más densidad de información legible; la jerarquía duplicada no aportaba nada.
 - **Consecuencia:** v0.6.1. El valor guardado en disco sigue siendo clases separadas por espacios (formato Tailwind estándar).

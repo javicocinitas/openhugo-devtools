@@ -61,13 +61,11 @@ Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, ce
 
 ## Panel: tres pestañas
 
-- **Estilo** (se abre siempre al seleccionar un elemento): jerarquía completa + editor de clases + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
+- **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo blanco, sin borde, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
 - **＋ Bloque**: Emmet para bloques nuevos (ver abajo).
 - **✎ Textos**: abre el editor de `content/` con el `.md` de la página actual.
 
-Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section.card`, `h1#hero`) y botón **Copiar ref** (pequeño, sin icono), que copia un JSON con `{ url, filePath, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el elemento está en una plantilla compartida (`{{ range }}`), la cabecera avisa en texto regular: "Cambio múltiple (N elementos)".
-
-En la pestaña **Estilo** la jerarquía muestra sólo los padres del elemento. El editor de clases muestra **una clase por línea** (fondo blanco, semibold 14px); al guardar se unen con espacios.
+Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section.card`, `h1#hero`) y botón **Copiar ref** (pequeño, sin icono), que copia un JSON con `{ url, filePath, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el elemento está en una plantilla compartida (`{{ range }}`), la cabecera avisa en texto regular: "Cambio múltiple (N elementos)". Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
 
 ## Bloques nuevos con Emmet
 

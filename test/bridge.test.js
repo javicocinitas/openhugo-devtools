@@ -480,6 +480,34 @@ test('GET /content sirve el editor y /vendor/marked.js y /vendor/dompurify.js si
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
+test('save localiza el elemento aunque el selector cruce archivos (main en baseof, section en index)', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', '_default', 'baseof.html'),
+    '<!DOCTYPE html>\n<html>\n<body>\n<main class="container"><div class="wrap">{{ block "main" . }}{{ end }}</div></main>\n</body>\n</html>\n'
+  );
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section class="py-16"><div class="mx-auto px-4">Hola</div></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  // en el DOM el selector es main > div(wrap) > section > div; ningún archivo lo contiene entero
+  const r = await postSave(base, {
+    filePath: 'layouts/index.html',
+    selector: 'main > div > section > div',
+    index: 0,
+    newClasses: 'mx-auto px-8'
+  });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.ok, true);
+  assert.strictEqual(r.body.file, 'index.html');
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('class="mx-auto px-8"'));
+  const baseof = fs.readFileSync(path.join(dir, 'layouts', '_default', 'baseof.html'), 'utf8');
+  assert.ok(baseof.includes('class="wrap"')); // baseof intacto
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
 test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
@@ -490,7 +518,6 @@ test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref'
   assert.ok(text.includes('vi-copy-ref'), 'contiene botón copiar ref');
   assert.ok(text.includes('>Copiar ref<'), 'botón sin icono');
   assert.ok(text.includes('Cambio múltiple'), 'aviso corto de plantilla compartida');
-  assert.ok(text.includes('classesToLines'), 'editor de clases una clase por línea');
   assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="bloque"') && text.includes('data-tab="textos"'), 'las tres pestañas');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });

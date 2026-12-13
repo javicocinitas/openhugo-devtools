@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.6.2] - 2026-12-13
+
+### Corregido
+- `POST /save` (y `/delete`, `/insert-html`): si el selector cruza archivos (p. ej. `main > div` en `baseof.html` y `section > div` en la página), daba 404 "no se encontró el elemento en ningún layout" porque ningún archivo contiene el selector completo. Ahora `selectorVariants` prueba también recortando padres por la izquierda, de más a menos específico. Test nuevo (25 en total).
+
+### Mejorado
+- Panel: fuera la jerarquía de la pestaña Estilo (el elemento ya está en la cabecera); el editor de clases vuelve a **una línea con espacios** (como antes); caja del textarea **sin borde** (fondo blanco, semibold 14px se mantiene); aviso "Cambio múltiple (N elementos)" en texto regular.
+
 ## [0.6.1] - 2026-12-13
 
 ### Mejorado

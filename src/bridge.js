@@ -95,6 +95,14 @@ function selectorVariants(selector) {
   if (allFirst !== selector && !variants.includes(allFirst)) variants.push(allFirst);
   const noNth = selector.replace(/:nth-child\(\d+\)/g, '');
   if (!variants.includes(noNth)) variants.push(noNth);
+  // El camino puede cruzar archivos (main/partials en baseof.html, contenido en la
+  // página): probar también recortando padres por la izquierda ("div > section > div"
+  // → "section > div" → "div"), de más específico a menos.
+  const parts = selector.split(' > ');
+  for (let i = 1; i < parts.length; i++) {
+    const v = parts.slice(i).join(' > ');
+    if (!variants.includes(v)) variants.push(v);
+  }
   return variants;
 }
 
