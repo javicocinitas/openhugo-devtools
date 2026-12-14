@@ -205,8 +205,12 @@
       .vi-sep { border-top: 1px solid #e2e8f0; }
       .vi-block { display: flex; flex-direction: column; gap: 8px; }
       .vi-block-title { font-weight: 700; font-size: 11px; color: #334155; text-transform: uppercase; letter-spacing: 0.05em; }
-      .vi-textarea-emmet { width: 100%; min-height: 52px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; resize: vertical; box-sizing: border-box; }
-      .vi-textarea-emmet:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgb(37 99 235 / 0.1); }
+      /* Textarea de estructura: mismo look que la caja de estilo (blanco, sin borde, semibold) */
+      .vi-textarea-emmet { width: 100%; min-height: 220px; margin: 0; padding: 10px 12px; border: none; outline: none; border-radius: 8px; background: #ffffff; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; resize: vertical; box-sizing: border-box; }
+      .vi-textarea-emmet:focus { box-shadow: 0 0 0 3px rgb(37 99 235 / 0.12); }
+      .vi-classes-toggle { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #64748b; cursor: pointer; white-space: nowrap; padding: 0 2px; user-select: none; }
+      .vi-classes-toggle:hover { color: #334155; }
+      .vi-classes-toggle input { accent-color: #2563eb; margin: 0; }
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #ffffff; color: #0f172a; box-sizing: border-box; }
       .vi-preview { margin: 0; padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 170px; overflow-y: auto; color: #334155; }
       /* Pestañas del panel */
@@ -239,7 +243,7 @@
         </div>
         <div class="vi-tabs">
           <button class="vi-tab active" data-tab="estilo">Estilo</button>
-          <button class="vi-tab" data-tab="bloque">Bloque</button>
+          <button class="vi-tab" data-tab="estructura">Estructura</button>
           <button class="vi-tab" data-tab="textos">Textos</button>
         </div>
         <div class="vi-tab-page show" data-tab="estilo">
@@ -253,23 +257,17 @@
             <button class="vi-btn primary" id="vi-save">Guardar</button>
           </div>
         </div>
-        <div class="vi-tab-page" data-tab="bloque">
+        <div class="vi-tab-page" data-tab="estructura">
         <div class="vi-block">
-          <div class="vi-block-title">＋ Bloque nuevo (Emmet)</div>
-          <div class="vi-plain" id="vi-emmet-target">sin elemento seleccionado</div>
-          <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="2000" spellcheck="false" placeholder="sec>h2+p · ul>li*3 · div.card>p"></textarea>
-          <select class="vi-select" id="vi-emmet-position">
-            <option value="after" selected>después del elemento seleccionado</option>
-            <option value="before">antes del elemento seleccionado</option>
-            <option value="append">dentro del elemento, al final</option>
-            <option value="prepend">dentro del elemento, al inicio</option>
-          </select>
+          <div class="vi-code-wrap">
+            <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="8000" spellcheck="false" placeholder="selecciona un elemento de la página…&#10;&#10;section>h2=titulo+p=subtitulo&#10;---&#10;section.nueva>h2=otro_titulo"></textarea>
+          </div>
           <pre class="vi-preview" id="vi-emmet-html" style="display:none"></pre>
           <div class="vi-actions">
             <button class="vi-btn" id="vi-emmet-preview">Previsualizar</button>
-            <button class="vi-btn success" id="vi-emmet-insert">Insertar</button>
+            <button class="vi-btn success" id="vi-emmet-apply">Aplicar</button>
+            <label class="vi-classes-toggle" id="vi-emmet-classes-label" title="mostrar las clases en el emmet"><input type="checkbox" id="vi-emmet-classes"> clases</label>
           </div>
-          <div class="vi-plain" style="font-size:11px;">El bloque sale sin texto: los textos van en el .md de content/.</div>
         </div>
         </div>
         <div class="vi-tab-page" data-tab="textos">
@@ -302,16 +300,24 @@
     const btnAssignId = $('#vi-assign-id');
     const inrangeEl = $('#vi-inrange');
 
-    const emmetTarget = $('#vi-emmet-target');
     const emmetInput = $('#vi-emmet-input');
-    const emmetPosition = $('#vi-emmet-position');
     const emmetHtmlPre = $('#vi-emmet-html');
     const btnEmmetPreview = $('#vi-emmet-preview');
-    const btnEmmetInsert = $('#vi-emmet-insert');
+    const btnEmmetApply = $('#vi-emmet-apply');
+    const emmetClassesChk = $('#vi-emmet-classes');
+    const emmetClassesLabel = $('#vi-emmet-classes-label');
     const mdFileEl = $('#vi-md-file');
     const btnOpenContent = $('#vi-open-content');
-    let emmetPreviewNodes = []; // nodos insertados en vivo por la previsualización
-    let emmetHtmlCache = '';    // último HTML expandido (para Insertar sin re-expandir)
+    let structRootDv = '';        // data-dv de la raíz de la sección cargada (interno, no se muestra)
+    let structLoadedText = '';    // último emmet cargado del puente (para saber si hay edición pendiente)
+    let emmetDirty = false;       // true si el textarea difiere de lo cargado (cambios sin aplicar)
+    let structLocalVars = [];     // variables locales del layout ({{ $hero := … }}): se quita el $ en la vista
+    let structLiteralVars = {};   // texto hardcodeado migrado a variable: { nombre: "texto original" }
+    let structPreviewNodes = [];  // nodos puestos en vivo por la previsualización
+    let structOriginal = null;    // nodo original guardado para restaurar al quitar la previsualización
+    let structParent = null;
+    let structNext = null;
+    let structHtmlCache = '';     // último HTML expandido (para Aplicar sin re-expandir)
 
     /* ------------------------------------------------------------------ */
     /* Resaltado de clases por categoría                                */
@@ -453,7 +459,7 @@
           }
         })
         .catch(() => { /* el puente puede no estar; el resto del panel sigue funcionando */ });
-      emmetTarget.textContent = currentFilePath + ' · ' + (currentDv ? '[data-dv=' + currentDv + ']' : currentSelector);
+      loadStructure(emmetClassesChk.checked); // pestaña Estructura: emmet de la sección del elemento
       mdFileEl.textContent = guessContentFile();
       textarea.value = originalClasses;
       syncHighlight();
@@ -578,73 +584,28 @@
     });
 
     /* ------------------------------------------------------------------ */
-    /* Bloque nuevo con Emmet: el puente expande (POST /emmet), aquí se  */
-    /* previsualiza en vivo y se inserta vía /insert-html con la posición */
+    /* Estructura (Emmet): el puente lee la sección (POST /structure) y   */
+    /* la aplica (POST /structure-apply); aquí se previsualiza en vivo    */
+    /* reemplazando el nodo raíz en el DOM.                                */
     /* ------------------------------------------------------------------ */
 
     function clearEmmetPreview() {
-      for (const n of emmetPreviewNodes) n.remove();
-      emmetPreviewNodes = [];
-      emmetHtmlCache = '';
+      // restaurar el nodo original si la previsualización lo quitó
+      if (structOriginal && structParent) {
+        for (const n of structPreviewNodes) n.remove();
+        structParent.insertBefore(structOriginal, (structNext && structNext.parentNode === structParent) ? structNext : null);
+      }
+      structPreviewNodes = [];
+      structOriginal = null;
+      structHtmlCache = '';
       emmetHtmlPre.style.display = 'none';
       emmetHtmlPre.textContent = '';
     }
 
-    async function expandEmmetRequest() {
-      const abbr = emmetInput.value.trim();
-      if (!abbr) { showToast('Escribe primero una abreviatura Emmet'); return null; }
+    async function loadStructure(showClasses) {
+      if (!currentTarget) return;
       try {
-        const r = await fetch(BRIDGE_BASE + '/emmet', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ abbreviation: abbr })
-        });
-        const j = await r.json();
-        if (!r.ok || !j.ok) { showToast('Error: ' + (j.error || 'desconocido')); return null; }
-        return j.html;
-      } catch (err) {
-        showToast('No se pudo contactar con el puente (puerto 3000)');
-        console.error(err);
-        return null;
-      }
-    }
-
-    function applyEmmetPreview(html, position) {
-      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
-      clearEmmetPreview();
-      const holder = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html').body;
-      const nodes = Array.from(holder.childNodes);
-      if (position === 'append') nodes.forEach(n => currentTarget.appendChild(n));
-      else if (position === 'prepend') nodes.forEach(n => currentTarget.insertBefore(n, currentTarget.firstChild));
-      else if (position === 'before') nodes.forEach(n => currentTarget.parentNode.insertBefore(n, currentTarget));
-      else nodes.forEach(n => currentTarget.parentNode.insertBefore(n, currentTarget.nextSibling)); // after
-      emmetPreviewNodes = nodes.filter(n => n.nodeType === 1);
-      emmetHtmlCache = html;
-      emmetHtmlPre.textContent = html;
-      emmetHtmlPre.style.display = 'block';
-    }
-
-    btnEmmetPreview.addEventListener('click', async () => {
-      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
-      const html = await expandEmmetRequest();
-      if (!html) return;
-      applyEmmetPreview(html, emmetPosition.value);
-      showToast('Previsualizado en vivo — "Insertar" lo guarda en el layout');
-    });
-
-    btnEmmetInsert.addEventListener('click', async () => {
-      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
-      let html = emmetHtmlCache;
-      if (!html) {
-        html = await expandEmmetRequest();
-        if (!html) return;
-        emmetHtmlCache = html;
-        emmetHtmlPre.textContent = html;
-        emmetHtmlPre.style.display = 'block';
-      }
-      const position = emmetPosition.value;
-      try {
-        const r = await fetch(BRIDGE_BASE + '/insert-html', {
+        const r = await fetch(BRIDGE_BASE + '/structure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -652,16 +613,122 @@
             dv: currentDv || undefined,
             selector: currentSelector,
             index: currentIndex,
-            html,
-            position
+            classes: !!showClasses
+          })
+        });
+        const j = await r.json();
+        if (!currentTarget) return;
+        if (r.ok && j.ok) {
+          emmetInput.value = j.abbreviation;
+          structLoadedText = j.abbreviation;
+          emmetDirty = false;
+          structRootDv = j.rootDv ? String(j.rootDv) : '';
+          structLocalVars = Array.isArray(j.localVars) ? j.localVars : [];
+          structLiteralVars = (j.literalVars && typeof j.literalVars === 'object') ? j.literalVars : {};
+          emmetClassesChk.checked = !!j.classes;
+          emmetClassesLabel.title = j.classCount
+            ? 'mostrar las ' + j.classCount + ' clases de la sección en el emmet'
+            : 'mostrar las clases en el emmet';
+          if (j.inRange) showToast('dentro de {{ range }}: el cambio afecta a toda la plantilla compartida');
+          if (j.hasHtmlComments) showToast('Aviso: la sección contiene comentarios HTML <!-- -->');
+        } else {
+          emmetInput.value = '';
+          structLoadedText = '';
+          emmetDirty = false;
+          structRootDv = '';
+          showToast((j && j.error) || 'no se pudo cargar la estructura');
+        }
+      } catch (err) {
+        showToast('puente no disponible (puerto 3000)');
+      }
+    }
+
+    function splitEmmetSegments(text) {
+      const segs = [[]];
+      for (const ln of String(text).split(/\r?\n/)) {
+        if (ln.trim() === '---') segs.push([]);
+        else segs[segs.length - 1].push(ln);
+      }
+      return segs.map(a => a.join('\n').trim()).filter(s => s.length > 0);
+    }
+
+    // Expande cada segmento (--- aparte) vía POST /emmet y devuelve el HTML unido
+    async function expandSegments() {
+      const segs = splitEmmetSegments(emmetInput.value);
+      if (!segs.length) { showToast('Estructura vacía: al aplicar se borraría la sección'); return null; }
+      const htmlParts = [];
+      for (const seg of segs) {
+        try {
+          const r = await fetch(BRIDGE_BASE + '/emmet', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ abbreviation: seg, localVars: structLocalVars })
+          });
+          const j = await r.json();
+          if (!r.ok || !j.ok) { showToast('Error: ' + (j.error || 'desconocido')); return null; }
+          htmlParts.push(j.html);
+        } catch (err) {
+          showToast('No se pudo contactar con el puente (puerto 3000)');
+          console.error(err);
+          return null;
+        }
+      }
+      return htmlParts.join('\n');
+    }
+
+    btnEmmetPreview.addEventListener('click', async () => {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      const html = await expandSegments();
+      if (!html) return;
+      clearEmmetPreview();
+      // reemplazar en vivo el nodo raíz por lo expandido (se deshace al cerrar/editar)
+      structOriginal = currentTarget;
+      structParent = currentTarget.parentNode;
+      structNext = currentTarget.nextSibling;
+      const holder = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html').body;
+      const nodes = Array.from(holder.childNodes);
+      for (const n of nodes) structParent.insertBefore(n, structOriginal);
+      structOriginal.remove();
+      structPreviewNodes = nodes.filter(n => n.nodeType === 1);
+      structHtmlCache = html;
+      emmetHtmlPre.textContent = html;
+      emmetHtmlPre.style.display = 'block';
+      showToast('Previsualizado en vivo — "Aplicar" lo guarda en el layout');
+    });
+
+    btnEmmetApply.addEventListener('click', async () => {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      let html = structHtmlCache;
+      if (!html) {
+        html = await expandSegments();
+        if (!html && splitEmmetSegments(emmetInput.value).length) return; // hubo error
+        structHtmlCache = html || '';
+      }
+      try {
+        const r = await fetch(BRIDGE_BASE + '/structure-apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filePath: currentFilePath,
+            dv: currentDv || undefined,
+            selector: currentSelector,
+            index: currentIndex,
+            rootDv: structRootDv || undefined,
+            abbreviation: emmetInput.value,
+            contentFile: guessContentFile(),
+            literalVars: structLiteralVars
           })
         });
         const j = await r.json();
         if (r.ok && j.ok) {
-          const dvTxt = (j.assignedDv && j.assignedDv.length) ? ' · data-dv=' + j.assignedDv.join(',') : '';
-          showToast('Bloque insertado en ' + (j.file || currentFilePath) + dvTxt + ' — Hugo recarga solo', 'vi-toast success');
-          if (j.warning) console.warn('[visual-inspector]', j.warning);
+          const parts = [];
+          parts.push(j.deleted ? 'Sección eliminada de ' + (j.file || currentFilePath) : 'Estructura aplicada en ' + (j.file || currentFilePath));
+          if (j.assignedDvs && j.assignedDvs.length) parts.push('data-dv nuevo: ' + j.assignedDvs.join(', '));
+          if (j.insertedVars && j.insertedVars.length) parts.push('añadidas al .md: ' + j.insertedVars.join(', '));
+          if (j.inRange) parts.push('afecta a toda la plantilla compartida ({{ range }})');
+          showToast(parts.join(' · ') + ' — Hugo recarga solo', 'vi-toast success');
           clearEmmetPreview();
+          loadStructure(emmetClassesChk.checked); // refrescar el editor con lo que quedó en disco
         } else {
           showToast('Error: ' + (j.error || 'desconocido'));
         }
@@ -671,8 +738,20 @@
       }
     });
 
-    emmetInput.addEventListener('input', () => { if (emmetPreviewNodes.length || emmetHtmlCache) clearEmmetPreview(); });
-    emmetPosition.addEventListener('change', () => { if (emmetPreviewNodes.length || emmetHtmlCache) clearEmmetPreview(); });
+    emmetInput.addEventListener('input', () => {
+      emmetDirty = emmetInput.value !== structLoadedText;
+      if (structPreviewNodes.length || structHtmlCache) clearEmmetPreview();
+    });
+
+    // Toggle "clases": recarga la estructura con/sin clases; si hay edición pendiente, avisa y no recarga
+    emmetClassesChk.addEventListener('change', () => {
+      if (emmetDirty) {
+        emmetClassesChk.checked = !emmetClassesChk.checked; // revertir
+        showToast('Aplica o recarga los cambios antes de cambiar la vista de clases');
+        return;
+      }
+      loadStructure(emmetClassesChk.checked);
+    });
 
     /* Editor de content/: abre el .md asociado a la página actual en otra pestaña */
     btnOpenContent.addEventListener('click', () => {

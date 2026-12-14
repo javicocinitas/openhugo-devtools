@@ -13,7 +13,10 @@ Navegador ──clic en elemento──▶ visual-inspector.js (Shadow DOM)
                                         │ POST /insert-html  { filePath, dv?, selector, index, html, position }
                                         │ POST /delete       { filePath, dv?, selector, index }
                                         │ POST /save-markdown { filePath, markdown }   (content/**/*.md)
-                                        │ POST /emmet         { abbreviation } → HTML expandido
+                                        │ POST /emmet         { abbreviation } → HTML expandido (soporta =variable)
+                                         │ POST /structure     { filePath, dv?, selector, index } → emmet de la sección del elemento
+                                         │ POST /structure-apply { filePath, dv?, selector, index, rootDv?, abbreviation, contentFile? }
+                                         │                   → reemplaza la sección en el layout y crea las variables nuevas en el .md
                                         │ GET /content-list · GET /content-file?path=… · GET /content (editor .md)
                                         │ POST /undo-markdown  (restaura la última versión de un .md)
                                         ▼
@@ -63,7 +66,7 @@ Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, ce
 ## Panel: tres pestañas
 
 - **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo blanco, sin borde, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
-- **＋ Bloque**: Emmet para bloques nuevos (ver abajo).
+- **Estructura**: mapa Emmet de la sección del elemento seleccionado + editor (ver abajo).
 - **✎ Textos**: abre el editor de `content/` con el `.md` de la página actual.
 
 Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section[data-dv=3]`, `h1#hero[data-dv=1]`) y dos botones pequeños sin icono: **Fijar id** (escribe `data-dv="N"` en el layout vía `POST /assign-id`; sólo aparece si el elemento aún no tiene id) y **Copiar ref**, que copia un JSON con `{ url, filePath, dv, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
@@ -78,22 +81,40 @@ Cada elemento puede llevar `data-dv="N"`: N numérico, **único por archivo** y 
 - **Elementos dentro de `{{ range }}` (plantillas compartidas):** el panel consulta `POST /locate` al seleccionar y muestra un aviso ámbar ("dentro de {{ range }}…"), oculta el botón **Fijar id** (nunca podrá asignarse ahí) y el JSON de **Copiar ref** incluye `inRange: true`. Regla de trabajo: los textos/url/clases por instancia viven en el `.md` de `content/` (edítalos con la pestaña ✎ Textos); cambiar la plantilla en el layout afecta a **todos** los elementos del bucle (al guardar clases sobre una plantilla compartida, el toast lo avisa).
 - Auditar: `grep -o 'data-dv="[0-9]*"' layouts/**/*.html` y `grep -o 'dv-next=[0-9]*' layouts/**/*.html` (el marcador es comentario Hugo, no se renderiza).
 
-## Bloques nuevos con Emmet
+## Estructura (Emmet): mapa y editor de la web por secciones
 
-En el panel, sección **＋ Bloque nuevo (Emmet)**:
+En el panel, pestaña **Estructura**: al seleccionar un elemento se muestra la **sección** a la que pertenece — el ancestro más cercano `<section>`/`<article>`, o con `data-dv`; si no hay, el propio elemento — expresada como abreviatura Emmet enriquecida. Los `data-dv` **nunca aparecen** en el editor (son identidad interna: el puente los conserva al aplicar haciendo matching estructural entre el HTML viejo y el nuevo).
 
-1. Selecciona en la página el elemento de referencia (clic en modo inspección).
-2. Escribe la abreviatura (`sec>h2+p`, `ul>li*3`, `div.card>p`…).
-3. Elige la posición: **después del elemento** (por defecto), antes, dentro al final o dentro al inicio.
-4. **Previsualizar** inserta el HTML en vivo (se deshace al cerrar el panel o al cambiar la abreviatura); **Insertar** lo escribe en el layout vía `POST /insert-html` con las mismas guardas de siempre (rechaza `{{ }}`, plantillas intactas, sin path traversal).
+La vista va **limpia, sin clases**, por defecto (estructura pura: `tag#id` + jerarquía + `=var`); el toggle **clases** de abajo a la derecha las muestra (su tooltip dice cuántas hay). Al aplicar, las clases y los `data-dv` de los nodos que siguen siendo "los mismos" **se re-inyectan solos**; las clases que escribas a mano en el emmet (o las de un snippet como `sec`) se respetan tal cual. Para cambiar estilos de un elemento, usa la pestaña **Estilo** (por su `data-dv`, que se conserva).
 
-La expansión ocurre en el puente (`POST /emmet`, librería `emmet` en Node), no en el navegador. Los **snippets propios** son abreviaturas Emmet: por defecto `sec` → `section.container-max.section-py` (el tag `section` no se sobreescribe, para que tus snippets puedan usar `<section>` libremente), y el proyecto puede añadir los suyos en `devtools.config.json`:
+1. Edita la abreviatura: quitar/añadir elementos, cambiar clases…
+2. `---` en una línea aparte = **sección nueva** (hermano); su raíz recibe `data-dv` nuevo y el marcador avanza.
+3. **Previsualizar** reemplaza la sección en vivo en el DOM (se deshace al cerrar el panel o al editar).
+4. **Aplicar** (`POST /structure-apply`) reemplaza el rango de la sección en el layout vía splice (el resto del archivo queda byte-idéntico) con las guardas de siempre: plantillas balanceadas, `data-dv` sin duplicar, `rootDv` obsoleto → 404 sin fallback, anti-traversal. Estructura vacía = borra la sección (guarda de bloques balanceados).
+
+### Sintaxis limpia: contenido siempre con `=`, cero llaves
+
+En el emmet de la pestaña Estructura **no hay llaves `{}` ni texto plano**: todo el contenido de un elemento va con `=` pegado al tag:
+
+- `=nombre` (identificador simple) → `{{ .Params.nombre }}` y la clave se crea sola en el frontmatter del `.md` de la página. También vale anidado: `=banda.titulo` → `{{ .Params.banda.titulo }}` y en el .md se crea `banda.titulo = "…"` (en la raíz, antes de las tablas `[params.…]`).
+- La vista es **plana, una línea** (sin indentación): `section>(div=hero.etiqueta)+(h1=titulo>(br)+(span=…))+…`
+- `=expr` (cualquier otra cosa) → `{{ expr }}` literal, sin tocar el .md. Sirve para las plantillas que ya existen en el layout:
+  - `div=hero.etiqueta` → `{{ $hero.etiqueta }}` (el `$` de las variables locales `{{ $hero := … }}` se quita en la vista y se restaura solo al expandir)
+  - `div=range hero.botones` … `=end` → `{{ range $hero.botones }}` … `{{ end }}`
+  - `a[href=.url]` → `href="{{ .url }}"` · `a[href==url]` → variable del .md en atributo (`href="{{ .Params.url }}"`)
+- Alias por defecto: `=title` → `{{ .Title }}`, `=content` → `{{ .Content }}`; más alias en `devtools.config.json` → `emmet.vars`.
+- **Texto hardcodeado**: no se admite en la estructura (`{Hola}` → 400). Si el layout ya lo tiene (`<h2>Título</h2>`), se muestra como `h2=titulo` y al aplicar **se migra solo al .md** con el texto original como valor (`titulo = "Título"`) y el layout queda con `{{ .Params.titulo }}`.
+- Al aplicar, cada variable nueva se crea en el frontmatter del `.md` (valor inicial = el nombre, o el texto migrado), insertada tras la apertura y antes de tablas `[params.…]`, validada con `smol-toml` y escrita de forma atómica con el layout; si el `.md` no existe se crea con `draft = true`. La respuesta trae `insertedVars` y `unusedVars`.
+- Dentro de un `{{ range }}` los `.Params.x`/`.Title` **no** se convierten a `=var` del .md (son del elemento del bucle): quedan como `=expr` literal.
+
+La expansión ocurre en el puente (`POST /emmet`, librería `emmet` en Node), no en el navegador; también soporta `=variable` y devuelve `vars`. Los **snippets propios** siguen siendo abreviaturas Emmet: por defecto solo `sec` → `section.container-max.section-py` (el tag `section` no se sobreescribe), ampliables en `devtools.config.json`:
 
 ```json
-{ "emmet": { "snippets": { "hero": "section.container-max.section-py>h1+p" } } }
+{ "emmet": { "snippets": { "hero": "section.container-max.section-py>h1=titulo+p=subtitulo" },
+             "vars": { "permalink": ".RelPermalink" } } }
 ```
 
-Si el elemento seleccionado está dentro de un `{{ range }}`, el panel avisa: el bloque se insertará en la plantilla compartida (afecta a todos los elementos del bucle). Regla de contenido: el bloque nuevo no lleva texto hardcodeado; los textos se editan en el `.md` de `content/`.
+Si la sección está dentro de un `{{ range }}` (`inRange: true`), el panel avisa ámbar: el cambio afecta a toda la plantilla compartida y no se asignan `data-dv` nuevos. Regla de contenido: el texto hardcodeado (`{Ver}`) se avisa con `hardcodedText` pero no se bloquea; los textos viven en el `.md` de `content/`.
 
 ## Editor de content/ (.md)
 

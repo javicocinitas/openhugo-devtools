@@ -322,7 +322,7 @@ test('POST /emmet aplica el snippet sec por defecto y los snippets extra de conf
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('POST /emmet rechaza vacío, abreviatura inválida y HTML con {{ }}', async () => {
+test('POST /emmet rechaza vacío/inválida/desbalanceada, y acepta {{ }} tal cual (literal)', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
 
@@ -333,9 +333,15 @@ test('POST /emmet rechaza vacío, abreviatura inválida y HTML con {{ }}', async
   assert.strictEqual(invalid.status, 400);
   assert.ok(invalid.body.error.includes('inválida'));
 
-  const tpl = await post(base, '/emmet', { abbreviation: 'a{ {{ .Title }} }' });
-  assert.strictEqual(tpl.status, 400);
-  assert.ok(tpl.body.error.includes('{{'));
+  // plantilla con sintaxis =expr (sin llaves): se devuelve literal, byte-idéntica
+  const tpl = await post(base, '/emmet', { abbreviation: 'a=.Title' });
+  assert.strictEqual(tpl.status, 200);
+  assert.ok(tpl.body.html.includes('{{ .Title }}'));
+
+  // llaves { } en la entrada → 400 (la vista es limpia, cero llaves)
+  const llaves = await post(base, '/emmet', { abbreviation: 'a{ {{ .Title }} }' });
+  assert.strictEqual(llaves.status, 400);
+  assert.ok(llaves.body.error.includes('llaves'));
 
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
@@ -523,7 +529,7 @@ test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref'
   assert.ok(text.includes('vi-copy-ref'), 'contiene botón copiar ref');
   assert.ok(text.includes('>Copiar ref<'), 'botón sin icono');
   assert.ok(!text.includes('vi-count'), 'sin aviso de cambio múltiple (falso positivo)');
-  assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="bloque"') && text.includes('data-tab="textos"'), 'las tres pestañas');
+  assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="estructura"') && text.includes('data-tab="textos"'), 'las tres pestañas');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 

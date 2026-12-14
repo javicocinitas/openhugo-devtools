@@ -6,6 +6,9 @@
   "emmet": {
     "snippets": {
       "hero": "section.container-max.section-py>h1+p"
+    },
+    "vars": {
+      "permalink": ".RelPermalink"
     }
   }
 }

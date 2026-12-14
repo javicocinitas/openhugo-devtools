@@ -1,0 +1,477 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createBridge } = require('../src/bridge.js');
+const {
+  preprocessAbbreviation,
+  postprocessHtml,
+  stripLocalDollar,
+  restoreLocalDollar,
+  splitSections,
+  serializeRoot,
+  findSectionRoot,
+  matchDvIntoFragment,
+  templatesBalanced,
+  insertVarsIntoMarkdown,
+  DEFAULT_VAR_ALIASES
+} = require('../src/structure.js');
+const cheerio = require('cheerio');
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+function makeProject() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devtools-struct-'));
+  fs.mkdirSync(path.join(dir, 'layouts', '_default'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'content'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n' +
+    '{{/* openhugo-devtools:dv-next=4 */}}\n' +
+    '{{ $hero := .Params.hero }}\n' +
+    '<section class="container-max section-py" data-dv="3">\n' +
+    '  <h1 id="hero" data-dv="1" class="text-3xl md:text-6xl">{{ .Params.titulo }}</h1>\n' +
+    '  <p data-dv="2">{{ $hero.subtitulo }}</p>\n' +
+    '</section>\n' +
+    '{{ end }}\n'
+  );
+  fs.writeFileSync(
+    path.join(dir, 'content', '_index.md'),
+    '+++\ntitle = \'Inicio\'\ndraft = false\n\n[params.hero]\ntitulo = \'x\'\n+++\n\n# Hola\n'
+  );
+  return dir;
+}
+
+async function startBridge(dir, extra) {
+  const server = await createBridge({
+    layoutsDir: path.join(dir, 'layouts'),
+    contentDir: path.join(dir, 'content'),
+    port: 0,
+    host: '127.0.0.1',
+    ...(extra || {})
+  });
+  return { server, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+async function post(base, pathName, payload) {
+  const res = await fetch(base + pathName, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+function close(server) {
+  server.closeAllConnections && server.closeAllConnections();
+  server.close();
+}
+
+function load(html) {
+  return cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
+}
+
+/* ------------------------------------------------------------------ */
+/* preprocess / postprocess (sin llaves; =var → .md, =expr → plantilla) */
+/* ------------------------------------------------------------------ */
+
+test('preprocess: =var en contenido y atributo (==), =expr plantilla, literales aparte', () => {
+  const r1 = preprocessAbbreviation('h1#hero=titulo');
+  assert.ok(r1.abbr.includes('h1#hero{__DV_VAR_titulo__}'), 'fuera de atributos el placeholder va como texto interno');
+  assert.deepStrictEqual(r1.vars, ['titulo']);
+
+  const r2 = preprocessAbbreviation('a[href==url]');
+  assert.ok(r2.abbr.includes('href==__DV_VAR_url__'));
+  assert.deepStrictEqual(r2.vars, ['url']);
+
+  const r3 = preprocessAbbreviation('a[href=.url]');
+  assert.ok(r3.abbr.includes('href=__DV_TPL_0__'));
+  assert.deepStrictEqual(r3.tpls, ['.url']);
+
+  // valor literal de atributo NO se toca
+  const r4 = preprocessAbbreviation('input[type=checkbox]');
+  assert.ok(r4.abbr.includes('type=checkbox'));
+  assert.deepStrictEqual(r4.vars, []);
+  assert.deepStrictEqual(r4.tpls, []);
+
+  // expr con espacios (range) en contenido
+  const r5 = preprocessAbbreviation('div=range hero.botones>');
+  assert.deepStrictEqual(r5.tpls, ['range hero.botones']);
+  assert.ok(r5.abbr.includes('div{__DV_TPL_0__}>'), 'el placeholder va como texto interno (emmet)');
+
+  // =end NO es variable del .md (es keyword de Hugo) → plantilla
+  const r6 = preprocessAbbreviation('div>a\n=end');
+  assert.deepStrictEqual(r6.vars, []);
+  assert.deepStrictEqual(r6.tpls, ['end']);
+});
+
+test('preprocess: CERO llaves — cualquier { o } lanza error', () => {
+  assert.throws(() => preprocessAbbreviation('p{Hola}'), /llaves/);
+  assert.throws(() => preprocessAbbreviation('a{ {{ .Title }} }'), /llaves/);
+  assert.throws(() => preprocessAbbreviation('div{a}=x'), /llaves/);
+});
+
+test('preprocess: los saltos de línea de la vista se aplastan', () => {
+  const r = preprocessAbbreviation('section>\n  (div=a)\n  +(p=b)');
+  assert.ok(!r.abbr.includes('\n'));
+  assert.ok(r.abbr.includes('section>(div{__DV_VAR_a__})+(p{__DV_VAR_b__})'));
+});
+
+test('postprocess: =var → .Params/alias; =expr → plantilla restaurando $ de vars locales', () => {
+  assert.strictEqual(postprocessHtml('<h1>__DV_VAR_titulo__</h1>', DEFAULT_VAR_ALIASES), '<h1>{{ .Params.titulo }}</h1>');
+  assert.strictEqual(postprocessHtml('<h1>__DV_VAR_title__</h1>', DEFAULT_VAR_ALIASES), '<h1>{{ .Title }}</h1>');
+  assert.strictEqual(
+    postprocessHtml('<div>__DV_TPL_0__</div>', DEFAULT_VAR_ALIASES, ['hero.titulo'], ['hero']),
+    '<div>{{ $hero.titulo }}</div>'
+  );
+  assert.strictEqual(
+    postprocessHtml('<div>__DV_TPL_0__</div>', DEFAULT_VAR_ALIASES, ['range hero.botones'], ['hero']),
+    '<div>{{ range $hero.botones }}</div>'
+  );
+  // sin localVars declaradas, el $ se conserva tal cual
+  assert.strictEqual(
+    postprocessHtml('<div>__DV_TPL_0__</div>', DEFAULT_VAR_ALIASES, ['$x'], []),
+    '<div>{{ $x }}</div>'
+  );
+});
+
+test('stripLocalDollar / restoreLocalDollar son inversas para vars locales', () => {
+  assert.strictEqual(stripLocalDollar('$hero.titulo', ['hero']), 'hero.titulo');
+  assert.strictEqual(stripLocalDollar('.Params.x | safeHTML', ['hero']), '.Params.x | safeHTML');
+  assert.strictEqual(restoreLocalDollar('hero.titulo', ['hero']), '$hero.titulo');
+  assert.strictEqual(restoreLocalDollar('range hero.botones', ['hero']), 'range $hero.botones');
+  assert.strictEqual(restoreLocalDollar('.Params.sub | safeHTML', ['hero']), '.Params.sub | safeHTML');
+  assert.strictEqual(restoreLocalDollar('end', ['hero']), 'end');
+});
+
+test('splitSections: --- en línea aparte separa segmentos', () => {
+  assert.deepStrictEqual(splitSections('a>b\n---\nc>d\n---\n\n e>f '), ['a>b', 'c>d', 'e>f']);
+  assert.deepStrictEqual(splitSections('a>b'), ['a>b']);
+  assert.deepStrictEqual(splitSections(''), []);
+});
+
+/* ------------------------------------------------------------------ */
+/* serialización HTML → emmet limpio (sin llaves, sin $, sin clases)    */
+/* ------------------------------------------------------------------ */
+
+test('serializeRoot: vista limpia sin llaves ni $, con =var y =expr', () => {
+  const html = '<section class="container-max md:py-28" data-dv="3"><h1 id="hero" data-dv="1">{{ .Params.titulo }}</h1><p data-dv="2">{{ $hero.subtitulo | safeHTML }}</p><ul><li></li><li></li><li></li></ul></section>';
+  const $ = load(html);
+  const ser = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES, { localVars: ['hero'] });
+  assert.ok(!ser.abbreviation.includes('data-dv'), 'sin data-dv en el visible');
+  assert.ok(!ser.abbreviation.includes('{') && !ser.abbreviation.includes('}'), 'CERO llaves en la vista');
+  assert.ok(!ser.abbreviation.includes('$'), 'sin $ en la vista');
+  assert.ok(!ser.abbreviation.includes('.container-max'), 'sin clases por defecto');
+  assert.ok(ser.abbreviation.includes('h1#hero=titulo'), 'variable del .md como =titulo');
+  assert.ok(ser.abbreviation.includes('p=hero.subtitulo | safeHTML'), 'plantilla local como =expr sin $');
+  assert.ok(ser.abbreviation.includes('(li)*3'), 'hermanos idénticos vacíos colapsados');
+  assert.ok(ser.internalAbbreviation.includes('data-dv=3'));
+  // con clases
+  const ser2 = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES, { showClasses: true, localVars: ['hero'] });
+  assert.ok(ser2.abbreviation.includes('md\\:py-28'), 'clases con : escapadas cuando classes:true');
+});
+
+test('serializeRoot: texto hardcodeado → variable del .md con el texto como valor (literalVars)', () => {
+  const html = '<section data-dv="1"><h2>Título de la sección</h2></section>';
+  const $ = load(html);
+  const ser = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES);
+  assert.ok(ser.abbreviation.includes('h2=titulo_de_la_seccion'), 'el texto literal se convierte en =slug');
+  assert.ok(!ser.abbreviation.includes('Título'), 'el texto no aparece en la vista');
+  assert.deepStrictEqual(ser.literalVars, { titulo_de_la_seccion: 'Título de la sección' });
+});
+
+test('serializeRoot: alias inversos (.Title → =title) y rangeCheck (dentro de range no hay =var del md)', () => {
+  const html = '<section><h1>{{ .Title }}</h1><div>{{ range .Items }}<a href="{{ .Params.url }}">{{ .Params.texto }}</a>{{ end }}</div></section>';
+  const $ = load(html);
+  const rangeCheck = (el) => el.tagName === 'a';
+  const ser = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES, { rangeCheck });
+  assert.ok(ser.abbreviation.includes('h1=title'), '.Title → =title fuera de range');
+  assert.ok(ser.abbreviation.includes('href=.Params.url'), 'dentro de range: atributo literal como =.Params.url');
+  assert.ok(ser.abbreviation.includes('=.Params.texto') || ser.abbreviation.includes('=.Params.texto'), 'dentro de range: texto como =.Params.texto');
+});
+
+test('findSectionRoot: sube a <section> aunque el elemento tenga data-dv; fallback al ancestro con dv', () => {
+  const $ = load('<section data-dv="3"><div data-dv="9"><h1 data-dv="1">x</h1></div></section>');
+  assert.strictEqual(findSectionRoot($('h1').get(0)).tagName, 'section');
+  const $2 = load('<div data-dv="5"><p>x</p></div>');
+  assert.strictEqual(findSectionRoot($2('p').get(0)).attribs['data-dv'], '5');
+  const $3 = load('<main><span>x</span></main>');
+  assert.strictEqual(findSectionRoot($3('span').get(0)).tagName, 'span');
+});
+
+test('vista plana (sin indent) y round-trip; los saltos que pegue el usuario se aplastan igual', () => {
+  const { expandEmmet } = require('../src/bridge.js');
+  const plano = 'section>(div=hero.e)+(h1=titulo>(br)+(span=hero.d))+(p=sub)';
+  const conSaltos = 'section>\n  (div=hero.e)\n  +(h1=titulo>(br)+(span=hero.d))\n  +(p=sub)';
+  const pl = preprocessAbbreviation(plano, ['hero']);
+  const ps = preprocessAbbreviation(conSaltos, ['hero']);
+  assert.ok(!ps.abbr.includes('\n'), 'los saltos se aplastan');
+  assert.ok(!pl.abbr.includes('='), 'fuera de atributos no queda ningún = (placeholder como texto)');
+  const hPlano = postprocessHtml(expandEmmet(pl.abbr), DEFAULT_VAR_ALIASES, pl.tpls, ['hero']);
+  const hSaltos = postprocessHtml(expandEmmet(ps.abbr), DEFAULT_VAR_ALIASES, ps.tpls, ['hero']);
+  assert.strictEqual(hPlano, hSaltos);
+  assert.ok(hPlano.includes('{{ $hero.e }}') && hPlano.includes('{{ .Params.titulo }}'));
+});
+
+test('preprocess: =banda.titulo (raíz no local) → variable anidada del .md, no plantilla', () => {
+  const r = preprocessAbbreviation('h2=banda.titulo', ['hero']);
+  assert.deepStrictEqual(r.vars, ['banda.titulo']);
+  assert.deepStrictEqual(r.tpls, []);
+  const out = postprocessHtml('<h2>__DV_VAR_banda.titulo__</h2>', DEFAULT_VAR_ALIASES, r.tpls, ['hero']);
+  assert.ok(out.includes('{{ .Params.banda.titulo }}'));
+});
+
+test('insertVarsIntoMarkdown: clave punteada crea entrada anidada en la raíz (banda.titulo = …)', () => {
+  const md = "+++\ntitle = 'Inicio'\n\n[params.hero]\ntitulo = 'x'\n+++\n\nx\n";
+  const r = insertVarsIntoMarkdown(md, ['banda.titulo'], DEFAULT_VAR_ALIASES, { abs: '/tmp/x.md', rel: 'content/_index.md' }, { 'banda.titulo': 'Título' });
+  assert.strictEqual(r.ok, true);
+  assert.ok(r.md.includes('banda.titulo = "Título"'));
+  assert.ok(r.md.indexOf('banda.titulo') < r.md.indexOf('[params.hero]'), 'en la raíz, antes de tablas');
+  // si ya existe, no se duplica
+  const r2 = insertVarsIntoMarkdown(r.md, ['banda.titulo'], DEFAULT_VAR_ALIASES, { abs: '/tmp/x.md', rel: 'content/_index.md' });
+  assert.deepStrictEqual(r2.inserted, []);
+  assert.strictEqual((r2.md.match(/banda\.titulo/g) || []).length, 1);
+});
+
+/* ------------------------------------------------------------------ */
+/* matching de data-dv + class                                         */
+/* ------------------------------------------------------------------ */
+
+test('matchDvIntoFragment: hereda dv y class por forma; raíces tras --- reciben dv nuevo', () => {
+  const oldHtml = '<section data-dv="3" class="a"><h1 data-dv="1">t</h1><p data-dv="2" class="old">s</p></section>';
+  const newHtml = '<section class="a editada"><h1>t</h1><p>s</p><span>nuevo</span></section>\n<footer class="pie"></footer>';
+  const r = matchDvIntoFragment(newHtml, oldHtml, '4', { assignNewRoots: true });
+  assert.ok(r.html.includes('data-dv="3"'), 'la raíz hereda el dv');
+  assert.ok(r.html.includes('data-dv="1"'));
+  assert.ok(r.html.includes('data-dv="2" class="old"') || r.html.includes('class="old" data-dv="2"'), 'el p hereda class+dv (no trae class)');
+  assert.ok(!r.html.includes('<span data-dv') && !r.html.includes('<span class'), 'el span nuevo no hereda nada');
+  assert.ok(r.html.includes('<footer class="pie" data-dv="4">') || r.html.includes('data-dv="4"'), 'la raíz tras --- recibe dv nuevo');
+  assert.deepStrictEqual(r.assigned, ['4']);
+});
+
+test('templatesBalanced: detecta llaves sueltas y bloques desbalanceados', () => {
+  assert.strictEqual(templatesBalanced('{{ if .X }}<p>a</p>{{ end }}'), true);
+  assert.strictEqual(templatesBalanced('{{ if .X }}<p>a</p>'), false);
+  assert.strictEqual(templatesBalanced('<p>{{ .Title }</p>'), false);
+  assert.strictEqual(templatesBalanced('{{/* comentario */}}<p>{{ .Content }}</p>'), true);
+});
+
+/* ------------------------------------------------------------------ */
+/* autoinsert en el .md (con valor inicial de texto migrado)           */
+/* ------------------------------------------------------------------ */
+
+test('insertVarsIntoMarkdown: inserta claves nuevas tras +++ con valor inicial (literal o nombre)', () => {
+  const md = "+++\ntitle = 'Inicio'\ndraft = false\n\n[params.hero]\ntitulo = 'x'\n+++\n\n# Hola\n";
+  const r = insertVarsIntoMarkdown(md, ['subtitulo', 'titulo_de_la_seccion'], DEFAULT_VAR_ALIASES, { abs: '/tmp/x.md', rel: 'content/_index.md' }, { titulo_de_la_seccion: 'Título de la sección' });
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(r.inserted, ['subtitulo', 'titulo_de_la_seccion']);
+  assert.ok(r.md.includes('subtitulo = "subtitulo"'), 'valor inicial = nombre si no hay literal');
+  assert.ok(r.md.includes('titulo_de_la_seccion = "Título de la sección"'), 'valor inicial = el texto migrado');
+  assert.ok(r.md.indexOf('subtitulo =') < r.md.indexOf('[params.hero]'), 'antes de las tablas');
+  assert.ok(r.md.includes("title = 'Inicio'"), 'no pisa lo existente');
+});
+
+test('insertVarsIntoMarkdown: archivo nuevo con draft=true', () => {
+  const r = insertVarsIntoMarkdown(null, ['cta'], DEFAULT_VAR_ALIASES, { abs: '/tmp/n.md', rel: 'content/blog/nuevo.md' });
+  assert.strictEqual(r.created, true);
+  assert.ok(r.md.includes('draft = true'));
+  assert.ok(r.md.includes('cta = "cta"'));
+});
+
+/* ------------------------------------------------------------------ */
+/* Endpoints /structure y /structure-apply                             */
+/* ------------------------------------------------------------------ */
+
+test('POST /structure: vista limpia sin llaves ni $ ni clases; devuelve localVars y literalVars', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '1', selector: 'h1', index: 0 });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.rootDv, '3');
+  assert.ok(!r.body.abbreviation.includes('data-dv'));
+  assert.ok(!r.body.abbreviation.includes('{') && !r.body.abbreviation.includes('}'), 'cero llaves');
+  assert.ok(!r.body.abbreviation.includes('$'), 'sin $ (hero es var local)');
+  assert.ok(!r.body.abbreviation.includes('.container-max'), 'sin clases por defecto');
+  assert.ok(r.body.abbreviation.startsWith('section>'));
+  assert.ok(r.body.abbreviation.includes('h1#hero=titulo'));
+  assert.ok(r.body.abbreviation.includes('p=hero.subtitulo'), 'plantilla local sin $');
+  assert.deepStrictEqual(r.body.localVars, ['hero']);
+  assert.ok(r.body.classCount > 0);
+
+  const r2 = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '1', selector: 'h1', index: 0, classes: true });
+  assert.ok(r2.body.abbreviation.includes('section.container-max.section-py'));
+  close(server);
+});
+
+test('POST /structure: texto hardcodeado → =slug y literalVars para migrarlo al .md', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section data-dv="1"><h2>Título de la sección</h2></section>\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '1', selector: 'h2', index: 0 });
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.abbreviation.includes('h2=titulo_de_la_seccion'), 'vista limpia, sin el texto');
+  assert.ok(!r.body.abbreviation.includes('Título'));
+  assert.deepStrictEqual(r.body.literalVars, { titulo_de_la_seccion: 'Título de la sección' });
+
+  // apply: el texto migra al .md con su valor y el layout queda con la variable
+  const a = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', dv: '1', selector: 'h2', index: 0, rootDv: '1',
+    abbreviation: r.body.abbreviation, contentFile: 'content/_index.md', literalVars: r.body.literalVars
+  });
+  assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('{{ .Params.titulo_de_la_seccion }}'), 'el layout usa la variable');
+  assert.ok(!after.includes('Título de la sección'), 'el texto ya no está hardcodeado en el layout');
+  const md = fs.readFileSync(path.join(dir, 'content', '_index.md'), 'utf8');
+  assert.ok(md.includes('titulo_de_la_seccion = "Título de la sección"'), 'el .md recibe el texto como valor inicial');
+  close(server);
+});
+
+test('POST /structure-apply: editar con emmet limpio + sección tras ---; crea vars en el .md', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const file = path.join(dir, 'layouts', 'index.html');
+  const struct = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '1', selector: 'h1', index: 0, classes: true });
+  const edited = struct.body.abbreviation
+    .replace('section.container-max.section-py', 'section.container-max.section-py.bg-white')
+    + '\n---\nsection.bloque-nuevo>h2=cta+p=texto_cta';
+  const r = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', dv: '1', selector: 'h1', index: 0,
+    rootDv: struct.body.rootDv, abbreviation: edited, contentFile: 'content/_index.md'
+  });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual(r.body.assignedDvs, ['4']);
+  assert.ok(r.body.insertedVars.includes('cta') && r.body.insertedVars.includes('texto_cta'));
+  const after = fs.readFileSync(file, 'utf8');
+  assert.ok(after.includes('{{ .Params.titulo }}'), 'variables existentes preservadas');
+  assert.ok(after.includes('{{ $hero.subtitulo }}'), 'plantilla local restaurada CON $');
+  assert.ok(after.includes('{{ .Params.cta }}'));
+  assert.ok(after.includes('data-dv="4"'));
+  assert.ok(after.includes('bg-white'));
+  assert.ok(after.includes('dv-next=5'));
+  const md = fs.readFileSync(path.join(dir, 'content', '_index.md'), 'utf8');
+  assert.ok(md.includes('cta = "cta"') || md.includes("cta = 'cta'"));
+  close(server);
+});
+
+test('POST /structure-apply con emmet SIN clases: conserva class y data-dv', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const struct = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '1', selector: 'h1', index: 0 });
+  assert.ok(!struct.body.abbreviation.includes('.container-max'));
+  const edited = struct.body.abbreviation.replace('p=hero.subtitulo', 'p=hero.subtitulo\n  +(p=nuevo)');
+  const r = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', dv: '1', selector: 'h1', index: 0,
+    rootDv: struct.body.rootDv, abbreviation: edited, contentFile: 'content/_index.md'
+  });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('class="container-max section-py"'), 'class re-inyectada');
+  assert.ok(after.includes('class="text-3xl md:text-6xl"'));
+  assert.ok(after.includes('data-dv="1"') && after.includes('data-dv="2"') && after.includes('data-dv="3"'));
+  assert.ok(after.includes('{{ .Params.nuevo }}'));
+  close(server);
+});
+
+test('POST /structure-apply: vacío borra la sección; rootDv obsoleto → 404; llaves → 400 sin tocar nada', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const file = path.join(dir, 'layouts', 'index.html');
+  const before = fs.readFileSync(file, 'utf8');
+  const struct = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '2', selector: 'p', index: 0 });
+
+  // llaves en la entrada → 400 y el archivo intacto (antes de borrar nada)
+  const llaves = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', selector: 'section', index: 0, rootDv: '3',
+    abbreviation: 'section{p=texto}', contentFile: 'content/_index.md'
+  });
+  assert.strictEqual(llaves.status, 400);
+  assert.ok(llaves.body.error.includes('llaves'));
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'archivo intacto');
+
+  const del = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', dv: '2', selector: 'p', index: 0,
+    rootDv: struct.body.rootDv, abbreviation: '   \n---\n  ', contentFile: 'content/_index.md'
+  });
+  assert.strictEqual(del.status, 200);
+  assert.strictEqual(del.body.deleted, true);
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('<section'));
+
+  const bad = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', dv: '2', selector: 'p', index: 0, rootDv: '99', abbreviation: 'section>x'
+  });
+  assert.strictEqual(bad.status, 404);
+  close(server);
+});
+
+test('POST /structure-apply dentro de {{ range }}: inRange, sin dv nuevos, plantillas intactas', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ range .Pages }}\n<article class="card"><h2>{{ .Title }}</h2><p>{{ .Params.desc }}</p></article>\n{{ end }}\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const struct = await post(base, '/structure', { filePath: 'layouts/index.html', selector: 'article > h2', index: 0 });
+  assert.strictEqual(struct.status, 200);
+  assert.strictEqual(struct.body.inRange, true);
+  assert.ok(struct.body.abbreviation.includes('h2=.Title'), 'dentro de range: .Title literal como =.Title (no =title)');
+  assert.ok(!struct.body.abbreviation.includes('=title'));
+
+  const edited = struct.body.abbreviation + '\n---\nsection.extra>h3=nueva_var';
+  const r = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', selector: 'article > h2', index: 0,
+    abbreviation: edited, contentFile: 'content/_index.md'
+  });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.strictEqual(r.body.inRange, true);
+  assert.deepStrictEqual(r.body.assignedDvs, []);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('{{ range .Pages }}') && after.includes('{{ end }}'));
+  assert.ok(after.includes('{{ .Title }}') && after.includes('{{ .Params.desc }}'));
+  assert.ok(after.includes('{{ .Params.nueva_var }}'));
+  close(server);
+});
+
+test('POST /emmet: =var y =expr; rechaza llaves', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const ok = await post(base, '/emmet', { abbreviation: 'h1#hero=titulo+p=cta', localVars: [] });
+  assert.strictEqual(ok.status, 200);
+  assert.ok(ok.body.html.includes('{{ .Params.titulo }}'));
+  assert.deepStrictEqual(ok.body.vars.sort(), ['cta', 'titulo']);
+
+  const tpl = await post(base, '/emmet', { abbreviation: 'a=.Title', localVars: [] });
+  assert.strictEqual(tpl.status, 200);
+  assert.ok(tpl.body.html.includes('{{ .Title }}'));
+
+  const tpl2 = await post(base, '/emmet', { abbreviation: 'div=hero.x', localVars: ['hero'] });
+  assert.ok(tpl2.body.html.includes('{{ $hero.x }}'), 'localVars restaura el $');
+
+  const llaves = await post(base, '/emmet', { abbreviation: 'a{ {{ .Title }} }' });
+  assert.strictEqual(llaves.status, 400);
+  assert.ok(llaves.body.error.includes('llaves'));
+
+  const a = await post(base, '/emmet', { abbreviation: 'a=texto_boton' });
+  assert.ok(!a.body.html.includes('href=""'));
+  close(server);
+});
+
+test('el cliente tiene la pestaña Estructura limpia (sin leyendas, sin semibold en el textarea)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('data-tab="estructura"'));
+  assert.ok(text.includes('/structure-apply'));
+  assert.ok(!text.includes('>Estructura (Emmet)<'), 'sin leyenda de título');
+  assert.ok(!text.includes('vi-emmet-target'), 'sin texto antes del textarea');
+  assert.ok(text.includes('vi-emmet-classes'), 'toggle de clases');
+  assert.ok(!/vi-textarea-emmet[^}]*font-weight:\s*600/.test(text), 'el textarea ya no es semibold');
+  close(server);
+});

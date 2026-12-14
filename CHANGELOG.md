@@ -2,6 +2,34 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.9.0] - 2026-12-14
+
+### Cambiado
+- Pestaña **Estructura** en vista limpia: por defecto el emmet se sirve **sin clases**; el toggle "clases" (con el conteo en el tooltip) las muestra. `POST /structure` acepta `classes: true|false` (default false) y devuelve `classCount`.
+- Al aplicar (`POST /structure-apply`), el matching con el subárbol original ahora hereda también **`class`** (solo si el nodo nuevo no trae la suya) además del `data-dv`, puntuando candidatos por tag + id + contenido + posición (la raíz sigue fijándose por `rootDv`). Las clases escritas a mano o de snippets (`sec`) se respetan. Verificado con `hugo build` real: apply con emmet limpio conserva clases, `data-dv` y plantillas `{{ }}` y compila.
+- Panel: la pestaña Estructura queda sin leyendas ni textos de ayuda; el textarea usa el mismo estilo que la caja de Estilo (fondo blanco, sin borde, semibold 14px, mono, interlineado 1.7, más alto).
+- La estructura se sirve **plana, una línea** (sin indentación; el pre-procesador aplasta igualmente cualquier salto que se pegue). Las plantillas generadas desde `=expr` se restauran byte-idénticas (placeholders internos). Dentro de un `{{ range }}` los `.Params.x`/`.Title` **no** se convierten a `=var` del .md (`rangeCheck` por offset).
+- **Variables anidadas del .md**: `=banda.titulo` (raíz no local) → `{{ .Params.banda.titulo }}` y en el frontmatter se crea `banda.titulo = "…"` (clave punteada en la raíz, antes de tablas).
+- El textarea de Estructura ya no es semibold (peso normal) y usa `overflow-wrap: break-word` (no parte palabras salvo que no quepan).
+
+### Añadido
+- Tests: 2 nuevos (59 en total): vista limpia por defecto / con clases, re-inyección de class+dv al aplicar, clases explícitas y de snippet respetadas, assertions del cliente (toggle, sin leyendas).
+
+## [0.8.0] - 2026-12-14
+
+### Cambiado
+- La pestaña **＋ Bloque** del panel se reconvierte en **Estructura (Emmet)**: lector y editor de la estructura HTML por secciones. Al seleccionar un elemento, `POST /structure` devuelve la sección (ancestro `<section>`/`<article>` o con `data-dv`; si no, el propio elemento) como abreviatura Emmet enriquecida; `POST /structure-apply` la reemplaza en el layout (splice del rango del nodo raíz; el resto del archivo queda byte-idéntico). `POST /insert-html` se conserva expuesto, aunque la UI ya no lo usa.
+
+### Añadido
+- **Vista limpia, cero llaves**: el contenido de un elemento siempre va con `=` pegado al tag. `=nombre` (ident simple, no keyword) → `{{ .Params.nombre }}` + clave autoinsertada en el .md; `=expr` → `{{ expr }}` literal (`div=hero.etiqueta` → `{{ $hero.etiqueta }}`, `div=range hero.botones`, `=end`, `a[href=.url]`, `a[href==url]` para var en atributo). El `$` de las variables locales (`{{ $hero := … }}`) se quita en la vista y se restaura al expandir. Las llaves `{` `}` en la entrada → 400. Alias por defecto `title` → `.Title`, `content` → `.Content`; ampliables con `emmet.vars`. `POST /emmet` devuelve `vars` + `tpls`.
+- **Texto hardcodeado → se migra solo al .md**: `<h2>Título</h2>` se muestra como `h2=titulo`; al aplicar el layout queda con `{{ .Params.titulo }}` y el .md recibe `titulo = "Título"` (valor inicial = el texto original, vía `literalVars`).
+- **`---` en línea aparte** separa secciones nuevas (hermanos): sus raíces reciben `data-dv` automático (salvo dentro de `{{ range }}`) y el marcador `dv-next` avanza.
+- **Autoinsert en el .md**: las variables nuevas se crean en el frontmatter del `.md` de la página con valor inicial = el nombre (`cta = 'cta'`), insertadas tras la apertura del frontmatter (antes de tablas `[params.…]`), validadas con `smol-toml` y escritas de forma atómica con el layout; si el `.md` no existe se crea con `draft = true`. La respuesta trae `insertedVars` y `unusedVars` (éstas nunca las borra el puente).
+- **`data-dv` oculto en el editor**: el emmet visible no muestra `[data-dv=N]`; al aplicar se recuperan por matching estructural (tag+id+clases+posición) con el subárbol original.
+- El resto de `{{ }}` (partials, `{{ range }}`, `{{ $var.x }}`, atributos con plantilla) se muestran literalmente y se preservan byte-idénticos: serializador propio con escapes emmet (`\:` en clases, `\{ \} \$` en texto, hermanos entre paréntesis para no desordenar el anidado, textos intercalados con hijos tipo `{{ range }}<a>{{ end }}`).
+- Guardas de `/structure-apply`: archivo resultante con plantillas balanceadas + mismo delta de bloques dentro de la sección, `data-dv` duplicado → 400, `rootDv` obsoleto → 404 sin fallback, estructura vacía = borrar la sección (guarda de bloques balanceados), `inRange` → aviso y sin ids nuevos, `{{ }}` fuera de atributos → 400.
+- Tests: 18 nuevos en `test/structure.test.js` (57 en total). Verificado con `hugo build` real: el layout resultante compila y la sección nueva renderiza con la variable creada en el .md.
+
 ## [0.7.0] - 2026-12-14
 
 ### Añadido

@@ -10,7 +10,14 @@
  *            POST /insert-html   { filePath, selector, index, html, position?, dv? }
  *            POST /save-markdown { filePath, markdown }   (sólo .md dentro de content/, valida frontmatter)
  *            POST /undo-markdown  → restaura la última versión previa de un .md
- *            POST /emmet         { abbreviation }         → HTML expandido (snippets propios vía config)
+ *            POST /emmet         { abbreviation }         → HTML expandido (snippets propios vía config;
+ *                                                              soporta =variable → {{ .Params.… }} y alias)
+ *            POST /structure     { filePath, selector, index, dv? } → emmet enriquecido de la SECCIÓN
+ *                                                              del elemento (sin data-dv visible)
+ *            POST /structure-apply { filePath, selector, index, dv?, rootDv?, abbreviation, contentFile? }
+ *                                                            → reemplaza la sección en el layout, asigna
+ *                                                              data-dv a raíces nuevas (tras ---) y crea las
+ *                                                              variables nuevas en el .md de content/
  *            GET /content-list · GET /content-file?path=… · GET /content (editor) · GET /health
  *
  * Estrategia QUIRÚRGICA: localiza el elemento con cheerio + sourceCodeLocationInfo
@@ -41,6 +48,19 @@ const path = require('path');
 const cheerio = require('cheerio');
 const { expandEmmet } = require('./emmet.js');
 const { listContentFiles, validateMarkdown } = require('./content.js');
+const {
+  DEFAULT_VAR_ALIASES,
+  preprocessAbbreviation,
+  postprocessHtml,
+  findSectionRoot,
+  serializeRoot,
+  countClasses,
+  splitSections,
+  matchDvIntoFragment,
+  tplCounts,
+  templatesBalanced,
+  insertVarsIntoMarkdown
+} = require('./structure.js');
 
 const HOST = '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -980,10 +1000,10 @@ function handleUndoMarkdown(req, res, contentDir, backups) {
 /* Endpoint POST /emmet  { abbreviation } → HTML expandido              */
 /* ------------------------------------------------------------------ */
 
-async function handleEmmet(req, res, emmetSnippets) {
+async function handleEmmet(req, res, emmetSnippets, emmetVars) {
   let body;
   try {
-    body = JSON.parse(await readBody(req, 16 * 1024));
+    body = JSON.parse(await readBody(req, 64 * 1024));
   } catch {
     return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
   }
@@ -992,25 +1012,282 @@ async function handleEmmet(req, res, emmetSnippets) {
   if (!abbr) {
     return sendJson(res, 400, { ok: false, error: 'Falta el campo: abbreviation' });
   }
-  if (abbr.length > 2000) {
-    return sendJson(res, 400, { ok: false, error: 'Abreviatura demasiado larga (máx. 2000 caracteres)' });
+  if (abbr.length > 8000) {
+    return sendJson(res, 400, { ok: false, error: 'Abreviatura demasiado larga (máx. 8000 caracteres)' });
+  }
+  const aliases = { ...DEFAULT_VAR_ALIASES, ...(emmetVars || {}) };
+  const localVars = Array.isArray(body.localVars) ? body.localVars.map(String) : [];
+
+  let pre;
+  try {
+    pre = preprocessAbbreviation(abbr, localVars);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: String(err.message) });
   }
 
   let html;
   try {
-    html = expandEmmet(abbr, emmetSnippets);
+    html = expandEmmet(pre.abbr, emmetSnippets);
   } catch (err) {
     return sendJson(res, 400, { ok: false, error: 'Abreviatura Emmet inválida: ' + String(err.message).split('\n')[0] });
   }
   if (!html || !html.trim()) {
     return sendJson(res, 400, { ok: false, error: 'La abreviatura no produjo HTML' });
   }
-  // Misma guarda que /insert-html: el bloque nuevo no puede meter plantillas Hugo
-  if (html.includes('{{')) {
-    return sendJson(res, 400, { ok: false, error: 'El HTML generado contiene {{ }} (plantilla Hugo). Quita el texto entre llaves de la abreviatura.' });
+  html = postprocessHtml(html, aliases, pre.tpls, localVars);
+  // emmet añade href="" a los <a> sin href: si la abreviatura no mencionaba href, se quita
+  if (!/href/i.test(pre.abbr)) {
+    html = html.replace(/<a\b([^>]*?)\shref=""(?=[^>]*>)/g, '<a$1');
   }
 
-  return sendJson(res, 200, { ok: true, html });
+  return sendJson(res, 200, { ok: true, html, vars: pre.vars, tpls: pre.tpls });
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoint POST /structure  { filePath, selector, index, dv? }        */
+/*                                                                    */
+/* Devuelve la SECCIÓN del elemento (ancestro section/article o con    */
+/* data-dv) serializada a emmet enriquecido. El data-dv nunca aparece */
+/* en el emmet visible (es identidad interna); sí en internalAbbreviation */
+/* ------------------------------------------------------------------ */
+
+async function handleStructure(req, res, layoutsDir, emmetVars) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req, 64 * 1024));
+  } catch {
+    return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
+  }
+
+  const { filePath, selector, index, dv } = body;
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
+  if (!filePath || (!hasDv && typeof selector !== 'string')) {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
+  }
+
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+
+  if (target.rootTag) {
+    return sendJson(res, 400, { ok: false, error: 'Selecciona un elemento dentro de la página (no body/html) para ver su estructura' });
+  }
+
+  const root = findSectionRoot(target.node);
+  const loc = root.sourceCodeLocation;
+  if (!loc || loc.startOffset == null || loc.endOffset == null) {
+    return sendJson(res, 500, { ok: false, error: 'No hay offsets utilizables para la sección' });
+  }
+
+  const relFile = path.relative(layoutsDir, target.file).split(path.sep).join('/');
+  const rootHtml = target.html.slice(loc.startOffset, loc.endOffset);
+  const inRange = isInRange(target.html, loc.startOffset);
+  const aliases = { ...DEFAULT_VAR_ALIASES, ...(emmetVars || {}) };
+  // classes=false (default) → la estructura se sirve LIMPIA, sin .clases (se
+  // re-inyectan solas al aplicar); classes=true → se ven las clases (toggle UI)
+  const showClasses = body.classes === true;
+  // rangeCheck: dentro de {{ range }}/.Params son del item → no convertir a =var
+  const rangeCheck = (node) => {
+    const l = node.sourceCodeLocation;
+    const off = l && l.startTag ? l.startTag.startOffset : (l ? l.startOffset : 0);
+    return isInRange(target.html, off);
+  };
+  // variables locales del layout ({{ $hero := … }}) para quitarles el $ en la vista
+  const localVars = [...new Set([...target.html.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)].map(m => m[1]))];
+  const ser = serializeRoot(root, aliases, { showClasses, rangeCheck, localVars });
+
+  return sendJson(res, 200, {
+    ok: true,
+    file: relFile,
+    rootDv: (root.attribs && root.attribs[DV_ATTR]) || null,
+    selector: target.usedSelector,
+    dv: target.usedDv,
+    inRange,
+    classes: showClasses,
+    classCount: ser.classCount,
+    abbreviation: ser.abbreviation,
+    internalAbbreviation: ser.internalAbbreviation,
+    hasHtmlComments: ser.hasHtmlComments,
+    localVars,
+    literalVars: ser.literalVars,
+    html: rootHtml
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoint POST /structure-apply                                      */
+/*                                                                    */
+/* Reemplaza la sección del layout por el emmet editado (splice del     */
+/* rango del nodo raíz; el resto del archivo queda byte-idéntico).     */
+/* - `---` separa secciones nuevas: sus raíces reciben data-dv nuevo.   */
+/* - `=nombre` → {{ .Params.nombre }} y la clave se crea en el .md      */
+/*   (valor inicial = el propio nombre) si no existe.                   */
+/* - Guardas: plantillas balanceadas, data-dv sin duplicar, dv obsoleto */
+/*   → 404 sin fallback. Vacío = borrar la sección (guarda de bloques).  */
+/* ------------------------------------------------------------------ */
+
+async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnippets, emmetVars, backups) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req, 256 * 1024));
+  } catch {
+    return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido o demasiado grande' });
+  }
+
+  const { filePath, selector, index, dv, rootDv, abbreviation, contentFile } = body;
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
+  if (!filePath || (!hasDv && typeof selector !== 'string') || typeof abbreviation !== 'string') {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector), abbreviation' });
+  }
+
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+
+  if (target.rootTag) {
+    return sendJson(res, 400, { ok: false, error: 'No se puede editar la estructura de body/html desde aquí' });
+  }
+
+  const relFile = path.relative(layoutsDir, target.file).split(path.sep).join('/');
+
+  const dup = duplicateDv(target.html);
+  if (dup) {
+    return sendJson(res, 400, { ok: false, error: `${DV_ATTR}="${dup}" duplicado en ${relFile}. Corrígelo antes de aplicar.` });
+  }
+
+  // Localizar la raíz de la sección: por rootDv si viene (más estable), si no, subiendo desde el elemento
+  let root = null;
+  if (rootDv !== undefined && rootDv !== null && String(rootDv).trim() !== '') {
+    if (!isDvValid(rootDv)) return sendJson(res, 400, { ok: false, error: 'rootDv inválido' });
+    const loc2 = locateByDvInFile(target.html, String(rootDv));
+    if (loc2 && loc2.dup) return sendJson(res, 400, { ok: false, error: `${DV_ATTR}="${loc2.dup}" duplicado en ${relFile}.` });
+    if (!loc2 || !loc2.node) {
+      return sendJson(res, 404, { ok: false, error: `La sección ${DV_ATTR}="${rootDv}" ya no existe en ${relFile} (¿borrada o movida?). Recarga la estructura.` });
+    }
+    root = loc2.node;
+  } else {
+    root = findSectionRoot(target.node);
+  }
+
+  const loc = root.sourceCodeLocation;
+  if (!loc || loc.startOffset == null || loc.endOffset == null) {
+    return sendJson(res, 500, { ok: false, error: 'No hay offsets utilizables para la sección' });
+  }
+
+  const rootHtml = target.html.slice(loc.startOffset, loc.endOffset);
+  const inRange = isInRange(target.html, loc.startOffset);
+  const aliases = { ...DEFAULT_VAR_ALIASES, ...(emmetVars || {}) };
+
+  const segments = splitSections(abbreviation);
+  let output;
+  const assignedDvs = [];
+  const allVars = [];
+  let deleted = false;
+
+  if (segments.length === 0) {
+    // Estructura vacía = borrar la sección (misma guarda de bloques que /delete)
+    const openers = (rootHtml.match(/\{\{\s*(if|range|with|block|define|partial)\b/g) || []).length;
+    const closers = (rootHtml.match(/\{\{\s*end\s*\}\}/g) || []).length;
+    if (openers !== closers) {
+      return sendJson(res, 500, { ok: false, error: 'La sección contiene plantillas de bloque desbalanceadas; no se borra. Archivo no modificado.' });
+    }
+    output = target.html.slice(0, loc.startOffset) + target.html.slice(loc.endOffset);
+    deleted = true;
+  } else {
+    const parts = [];
+    // variables locales del layout ({{ $hero := … }}): quitan el $ en la vista
+    // y se lo devuelven al expandir
+    const localVars = [...new Set([...target.html.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)].map(m => m[1]))];
+    for (const seg of segments) {
+      let pre;
+      try {
+        pre = preprocessAbbreviation(seg, localVars);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: String(err.message) });
+      }
+      let h;
+      try {
+        h = expandEmmet(pre.abbr, emmetSnippets);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: 'Abreviatura Emmet inválida: ' + String(err.message).split('\n')[0] });
+      }
+      h = postprocessHtml(h, aliases, pre.tpls, localVars);
+      if (!/href/i.test(pre.abbr)) h = h.replace(/<a\b([^>]*?)\shref=""(?=[^>]*>)/g, '<a$1');
+      parts.push(h);
+      allVars.push(...pre.vars);
+    }
+    let newHtml = parts.join('\n');
+    // data-dv: heredados por matching con el subárbol viejo + nuevos en las raíces tras `---`
+    const matched = matchDvIntoFragment(newHtml, rootHtml, nextDvId(target.html), { assignNewRoots: !inRange });
+    newHtml = matched.html;
+    assignedDvs.push(...matched.assigned);
+
+    output = target.html.slice(0, loc.startOffset) + newHtml + target.html.slice(loc.endOffset);
+
+    // Guardas de plantillas: el archivo completo debe quedar balanceado y el
+    // delta de la sección solo puede crecer en parejas {{ }} emparejadas (=var nuevas)
+    if (!templatesBalanced(output)) {
+      return sendJson(res, 500, { ok: false, error: 'El resultado dejaría las plantillas Hugo desbalanceadas. Archivo no modificado.' });
+    }
+    const dOld = tplCounts(rootHtml);
+    const dNew = tplCounts(newHtml);
+    if (dNew.blockDelta !== dOld.blockDelta || (dNew.open - dOld.open) !== (dNew.close - dOld.close)) {
+      return sendJson(res, 500, { ok: false, error: 'Cambiaría el balance de plantillas de la sección. Archivo no modificado.' });
+    }
+    const dup2 = duplicateDv(output);
+    if (dup2) {
+      return sendJson(res, 400, { ok: false, error: `${DV_ATTR}="${dup2}" quedaría duplicado en ${relFile}. Archivo no modificado.` });
+    }
+    output = withDvNextMarker(output, nextDvId(output));
+  }
+
+  // Autoinsert de variables en el .md (todo en memoria y validado ANTES de escribir nada)
+  let mdResult = null;
+  if (contentFile) {
+    const ct = resolveContentFile(contentFile, contentDir);
+    if (ct.error) return sendJson(res, 400, { ok: false, error: ct.error });
+    const existed = fs.existsSync(ct.abs);
+    const cur = existed ? fs.readFileSync(ct.abs, 'utf8') : null;
+    // literalVars: texto hardcodeado migrado a variable → valor inicial = el texto original
+    const initialValues = (body.literalVars && typeof body.literalVars === 'object') ? body.literalVars : null;
+    mdResult = insertVarsIntoMarkdown(cur, allVars, aliases, ct, initialValues);
+    if (!mdResult.ok) return sendJson(res, 400, { ok: false, error: 'No se pudo actualizar el .md: ' + mdResult.error });
+    const v = validateMarkdown(mdResult.md);
+    if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  }
+
+  // Escribir: primero el layout, luego el .md (ya validado)
+  try {
+    fs.writeFileSync(target.file, output, 'utf8');
+  } catch (err) {
+    return sendJson(res, 500, { ok: false, error: `No se pudo escribir el layout: ${err.message}` });
+  }
+  if (mdResult && (mdResult.inserted.length > 0 || mdResult.created)) {
+    try {
+      if (backups) {
+        try { backups.set(mdResult.rel, mdResult.existed ? fs.readFileSync(mdResult.abs, 'utf8') : null); } catch { /* sin backup */ }
+      }
+      fs.mkdirSync(path.dirname(mdResult.abs), { recursive: true });
+      fs.writeFileSync(mdResult.abs, mdResult.md, 'utf8');
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: `La estructura se guardó en ${relFile} pero falló escribir ${mdResult.rel}: ${err.message}` });
+    }
+  }
+
+  return sendJson(res, 200, {
+    ok: true,
+    file: relFile,
+    rootDv: (root.attribs && root.attribs[DV_ATTR]) || (rootDv ? String(rootDv) : null),
+    selector: target.usedSelector,
+    dv: target.usedDv,
+    deleted,
+    assignedDvs,
+    insertedVars: mdResult ? mdResult.inserted : [],
+    unusedVars: mdResult ? mdResult.unused : [],
+    contentFile: contentFile || null,
+    inRange,
+    message: deleted
+      ? 'Sección eliminada del layout'
+      : 'Estructura aplicada y guardada en disco'
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1042,7 +1319,7 @@ function serveFile(req, res, absPath, contentType) {
 /* Servidor HTTP (exportable para tests)                               */
 /* ------------------------------------------------------------------ */
 
-function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port = 3000, host = HOST }) {
+function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetVars, port = 3000, host = HOST }) {
   const staticDirAbs = staticDir || path.resolve(path.dirname(layoutsDir), 'static');
   const contentDirAbs = contentDir || path.resolve(path.dirname(layoutsDir), 'content');
   const backups = new Map(); // rel path → contenido previo (null = no existía) para /undo-markdown
@@ -1096,7 +1373,17 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port =
     }
 
     if (req.method === 'POST' && url.pathname === '/emmet') {
-      await handleEmmet(req, res, emmetSnippets);
+      await handleEmmet(req, res, emmetSnippets, emmetVars);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/structure') {
+      await handleStructure(req, res, layoutsDir, emmetVars);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/structure-apply') {
+      await handleStructureApply(req, res, layoutsDir, contentDirAbs, emmetSnippets, emmetVars, backups);
       return;
     }
 
@@ -1181,22 +1468,37 @@ module.exports = {
   locateByDvInFile,
   spliceDvAttr,
   spliceDvAttrRoot,
-  assignDvToFragment
+  assignDvToFragment,
+  DEFAULT_VAR_ALIASES,
+  preprocessAbbreviation,
+  postprocessHtml,
+  findSectionRoot,
+  serializeRoot,
+  countClasses,
+  splitSections,
+  matchDvIntoFragment,
+  matchIntoFragment: matchDvIntoFragment,
+  tplCounts,
+  templatesBalanced,
+  insertVarsIntoMarkdown
 };
 
 if (require.main === module) {
   const projectRoot = process.cwd();
   const port = Number(process.env.DEVTOOLS_PORT || 3000);
   let emmetSnippets = {};
+  let emmetVars = {};
   try {
     const cfg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'devtools.config.json'), 'utf8'));
     emmetSnippets = (cfg.emmet && cfg.emmet.snippets) || {};
+    emmetVars = (cfg.emmet && cfg.emmet.vars) || {};
   } catch { /* sin config de emmet */ }
   createBridge({
     layoutsDir: path.join(projectRoot, 'layouts'),
     staticDir: path.join(projectRoot, 'static'),
     contentDir: path.join(projectRoot, 'content'),
     emmetSnippets,
+    emmetVars,
     port
   }).catch(err => {
     if (err.code === 'EADDRINUSE') {
