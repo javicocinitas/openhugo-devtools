@@ -8,13 +8,14 @@ Inspector visual quirúrgico para proyectos **Hugo** (pensado para trabajar con 
 
 ```
 Navegador ──clic en elemento──▶ visual-inspector.js (Shadow DOM)
-                                        │ POST /save         { filePath, selector, index, newClasses }
-                                         │ POST /insert-html  { filePath, selector, index, html, position }
-                                         │ POST /delete       { filePath, selector, index }
-                                         │ POST /save-markdown { filePath, markdown }   (content/**/*.md)
-                                         │ POST /emmet         { abbreviation } → HTML expandido
-                                         │ GET /content-list · GET /content-file?path=… · GET /content (editor .md)
-                                         │ POST /undo-markdown  (restaura la última versión de un .md)
+                                        │ POST /save         { filePath, dv?, selector, index, newClasses }
+                                        │ POST /assign-id    { filePath, dv?, selector, index } → fija data-dv="N"
+                                        │ POST /insert-html  { filePath, dv?, selector, index, html, position }
+                                        │ POST /delete       { filePath, dv?, selector, index }
+                                        │ POST /save-markdown { filePath, markdown }   (content/**/*.md)
+                                        │ POST /emmet         { abbreviation } → HTML expandido
+                                        │ GET /content-list · GET /content-file?path=… · GET /content (editor .md)
+                                        │ POST /undo-markdown  (restaura la última versión de un .md)
                                         ▼
                               bridge.js (Node, :3000, CORS *)
                                         │ splice quirúrgico con offsets de parse5
@@ -65,7 +66,17 @@ Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, ce
 - **＋ Bloque**: Emmet para bloques nuevos (ver abajo).
 - **✎ Textos**: abre el editor de `content/` con el `.md` de la página actual.
 
-Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section.card`, `h1#hero`) y botón **Copiar ref** (pequeño, sin icono), que copia un JSON con `{ url, filePath, selector, index, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
+Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section[data-dv=3]`, `h1#hero[data-dv=1]`) y dos botones pequeños sin icono: **Fijar id** (escribe `data-dv="N"` en el layout vía `POST /assign-id`; sólo aparece si el elemento aún no tiene id) y **Copiar ref**, que copia un JSON con `{ url, filePath, dv, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
+
+## Identificación de elementos: `data-dv="N"`
+
+Cada elemento puede llevar `data-dv="N"`: N numérico, **único por archivo** y **monotónico** (el siguiente es `max(marcador, max data-dv + 1)`; el marcador es el comentario Hugo `{{/* openhugo-devtools:dv-next=N */}}` — en plantillas `{{ define }}` va dentro del bloque, justo tras la primera línea; en el resto, al final del archivo —, así que borrar un elemento nunca hace que se reutilice su número). **Nunca** pongas el marcador como comentario HTML `<!-- ... -->`: el texto literal fuera de un `{{ define }}` hace que Hugo ya no envuelva la página con `baseof.html` y queda en blanco. Es la forma principal y estable de referenciar un elemento (a prueba de cambios de clases y de inserciones/borrados por encima).
+
+- Si el payload trae `dv`, el puente localiza **sólo** por `[data-dv="N"]` (en el archivo pedido y luego en todo `layouts/**`) y **nunca** cae al selector posicional: una ref obsoleta devuelve 404 en vez de editar otro elemento por error. Sin `dv`, se usa el selector `tag:nth-child(n)` como fallback.
+- `POST /assign-id` fija el id (botón **Fijar id** en el panel); `POST /insert-html` asigna `data-dv` automático a la raíz del bloque nuevo (`assignedDv` en la respuesta).
+- Guardas: `data-dv` duplicado en un archivo → 400. Elemento dentro de `{{ range }}/{{ if }}/{{ with }}` → no lleva `data-dv` estático (se repetiría en el DOM): `/assign-id` devuelve 409 y las respuestas incluyen `inRange: true`.
+- **Elementos dentro de `{{ range }}` (plantillas compartidas):** el panel consulta `POST /locate` al seleccionar y muestra un aviso ámbar ("dentro de {{ range }}…"), oculta el botón **Fijar id** (nunca podrá asignarse ahí) y el JSON de **Copiar ref** incluye `inRange: true`. Regla de trabajo: los textos/url/clases por instancia viven en el `.md` de `content/` (edítalos con la pestaña ✎ Textos); cambiar la plantilla en el layout afecta a **todos** los elementos del bucle (al guardar clases sobre una plantilla compartida, el toast lo avisa).
+- Auditar: `grep -o 'data-dv="[0-9]*"' layouts/**/*.html` y `grep -o 'dv-next=[0-9]*' layouts/**/*.html` (el marcador es comentario Hugo, no se renderiza).
 
 ## Bloques nuevos con Emmet
 

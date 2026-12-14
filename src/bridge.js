@@ -2,9 +2,12 @@
  * bridge.js — openhugo-devtools
  *
  * Puente local entre el Inspector Visual y los archivos de Hugo.
- * Endpoints: POST /save          { filePath, selector, index, newClasses, matchCount? }
- *            POST /delete        { filePath, selector, index }
- *            POST /insert-html   { filePath, selector, index, html, position? }
+ * Endpoints: POST /save          { filePath, selector, index, newClasses, matchCount?, dv? }
+ *            POST /assign-id     { filePath, selector, index, dv? } → fija data-dv="N" en el layout
+ *            POST /locate        { filePath, selector, index, dv? } → { file, inRange, … } (sólo lectura;
+ *                                  inRange=true si el elemento está dentro de {{ range }}/{{ if }}/{{ with }})
+ *            POST /delete        { filePath, selector, index, dv? }
+ *            POST /insert-html   { filePath, selector, index, html, position?, dv? }
  *            POST /save-markdown { filePath, markdown }   (sólo .md dentro de content/, valida frontmatter)
  *            POST /undo-markdown  → restaura la última versión previa de un .md
  *            POST /emmet         { abbreviation }         → HTML expandido (snippets propios vía config)
@@ -13,12 +16,23 @@
  * Estrategia QUIRÚRGICA: localiza el elemento con cheerio + sourceCodeLocationInfo
  * (offsets de parse5) y reemplaza SOLO el atributo class en el texto original.
  *
- * Fallbacks:
+ * Identificación estable (data-dv): cada elemento puede llevar data-dv="N",
+ * N numérico único POR ARCHIVO y monotónico (max+1, nunca reutilizado). Si el
+ * payload trae dv, se localiza SIEMPRE por data-dv (en el archivo pedido y
+ * luego en todo layouts/**) y NUNCA se hace fallback al selector posicional: una
+ * ref con dv que ya no existe da 404 alto y claro. Sin dv, se usa el selector
+ * tag:nth-child(n) como hasta ahora.
+ *
+ * Fallbacks del selector:
  *  - Si el selector exacto no existe (p. ej. article:nth-child(3) dentro de un
  *    {{ range }} que en el archivo es una sola plantilla), se reintenta
  *    colapsando los :nth-child(n>1).
  *  - Si el archivo indicado no lo contiene, se busca en TODO layouts/**
  *    (partials incluidos) y se edita el primer archivo que lo tenga.
+ *
+ * Guardas data-dv: duplicado en un archivo → 400; elemento dentro de
+ * {{ range }}/{{ if }}/{{ with }} → no se le asigna id estático (se repetiría
+ * en el DOM), se marca inRange=true.
  */
 
 const http = require('http');
@@ -122,6 +136,183 @@ function locateInHtml(html, selector, index) {
   return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Identificación estable por data-dv (id numérico único por archivo) */
+/* ------------------------------------------------------------------ */
+
+const DV_ATTR = 'data-dv';
+// Marcador persistente por archivo: el siguiente id libre NUNCA se reutiliza,
+// aunque se borre el elemento que tenía el número más alto. Vive como COMENTARIO
+// HUGO {{/* ... */}} (nunca se renderiza) y es auditable con grep.
+// OJO: como comentario HTML <!-- --> rompía las plantillas {{ define }}: el texto
+// literal fuera del bloque define hace que Hugo ya no envuelva con baseof.html y
+// la página queda en blanco. Por eso siempre comentario Hugo, nunca HTML.
+const DV_NEXT_RE = /\{\{-?\s*\/\*\s*openhugo-devtools:dv-next=(\d+)\s*\*\/-?\}\}/;
+// Marcador antiguo (comentario HTML) — sólo se lee para migrar; nunca se escribe.
+const DV_NEXT_LEGACY_RE = /<!--\s*openhugo-devtools:dv-next=(\d+)\s*-->/;
+
+/** Quita los comentarios Hugo antes de contar aperturas {{ }} (la guarda de plantillas). */
+function stripHugoComments(s) {
+  return s.replace(/\{\{-?\s*\/\*[\s\S]*?\*\/-?\}\}/g, '');
+}
+
+/** Todos los valores de data-dv presentes en el HTML, en orden de aparición. */
+function dvValues(html) {
+  const re = /data-dv\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  const out = [];
+  let m;
+  while ((m = re.exec(html)) !== null) out.push(m[1] !== undefined ? m[1] : m[2]);
+  return out;
+}
+
+/**
+ * Siguiente id libre: max(marcador dv-next, max data-dv existente + 1).
+ * Nunca reutiliza un número de un elemento borrado (el marcador sobrevive al borrado).
+ */
+function nextDvId(html) {
+  let next = 1;
+  const marker = html.match(DV_NEXT_RE) || html.match(DV_NEXT_LEGACY_RE);
+  if (marker) next = parseInt(marker[1], 10);
+  for (const v of dvValues(html)) {
+    const n = parseInt(v, 10);
+    if (Number.isFinite(n) && n >= next) next = n + 1;
+  }
+  return String(next);
+}
+
+/**
+ * Escribe/actualiza el marcador dv-next como comentario Hugo (nunca se renderiza).
+ * Colocación: si el archivo empieza con {{ define ... }}, el marcador va DENTRO
+ * del bloque (justo tras esa primera línea) — el texto literal fuera del bloque
+ * rompería el envoltorio baseof. Si no, va al final del archivo.
+ * Un marcador antiguo en comentario HTML se elimina (migración).
+ */
+function withDvNextMarker(html, next) {
+  const marker = `{{/* openhugo-devtools:dv-next=${next} */}}`;
+  html = html.replace(/<!--\s*openhugo-devtools:dv-next=\d+\s*-->\s*/g, ''); // legacy fuera
+  if (DV_NEXT_RE.test(html)) return html.replace(DV_NEXT_RE, marker);
+  const defineLine = html.match(/^(\s*\{\{-?\s*define\b[^\n]*\n)/);
+  if (defineLine) {
+    const at = defineLine[1].length;
+    return html.slice(0, at) + marker + '\n' + html.slice(at);
+  }
+  return html.replace(/\s*$/, '') + '\n' + marker + '\n';
+}
+
+/** Devuelve el primer data-dv que aparezca más de una vez en el archivo, o null. */
+function duplicateDv(html) {
+  const counts = Object.create(null);
+  for (const v of dvValues(html)) counts[v] = (counts[v] || 0) + 1;
+  return Object.keys(counts).find(k => counts[k] > 1) || null;
+}
+
+/** Un dv válido es corto y seguro para montar selectores CSS: [A-Za-z0-9_-]{1,64}. */
+function isDvValid(dv) {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(String(dv));
+}
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * ¿Hay aperturas de bloque Hugo ({{ range }}/{{ if }}/{{ with }}) sin su {{ end }}
+ * antes de startOffset? Sirve para marcar inRange y para NO asignar data-dv
+ * estático a elementos que se repiten en el DOM renderizado.
+ */
+function isInRange(html, startOffset) {
+  const prefix = html.slice(0, startOffset);
+  const openers = (prefix.match(/\{\{-?\s*(range|if|with)\b/g) || []).length;
+  const closers = (prefix.match(/\{\{-?\s*end\s*-?\}\}/g) || []).length;
+  return openers > closers;
+}
+
+/** Localiza un nodo por data-dv con cheerio+offsets. null si no está; { ambiguous } si hay varios. */
+function locateByDvId(html, dv) {
+  const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
+  let $t;
+  try { $t = $(`[${DV_ATTR}="${dv}"]`); } catch { return null; }
+  if ($t.length === 0) return null;
+  if ($t.length > 1) return { ambiguous: $t.length };
+  const node = $t.get(0);
+  if (node.sourceCodeLocation && node.sourceCodeLocation.startTag) return { node };
+  return null;
+}
+
+/**
+ * Localización por data-dv dentro de UN archivo:
+ * - { dup } si hay algún data-dv duplicado en el archivo (hay que corregirlo antes)
+ * - { rootTag } para <body>/<html> con ese dv (regex; parse5 no crea esos nodos en modo fragmento)
+ * - { node, usedDv, inRange } si lo encuentra
+ * - null si no está
+ */
+function locateByDvInFile(html, dv) {
+  const dup = duplicateDv(html);
+  if (dup) return { dup };
+  for (const tag of ['body', 'html']) {
+    const re = new RegExp('<' + tag + '\\b[^>]*' + DV_ATTR + '\\s*=\\s*["\']' + escapeRegExp(dv) + '["\']', 'i');
+    if (re.test(html)) return { rootTag: tag, usedDv: dv, inRange: false };
+  }
+  const found = locateByDvId(html, dv);
+  if (!found) return null;
+  if (found.ambiguous) return { ambiguous: found.ambiguous };
+  const loc = found.node.sourceCodeLocation;
+  const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
+  return { node: found.node, usedDv: dv, inRange: isInRange(html, startOffset) };
+}
+
+/** Splice del atributo data-dv en el start tag del nodo (lo inserta o lo reemplaza). */
+function spliceDvAttr(html, node, dv) {
+  const loc = node.sourceCodeLocation;
+  if (!loc || !loc.startTag) return null;
+  const attr = `${DV_ATTR}="${dv}"`;
+  const attrLoc = loc.attrs && loc.attrs[DV_ATTR];
+  if (attrLoc) {
+    return html.slice(0, attrLoc.startOffset) + attr + html.slice(attrLoc.endOffset);
+  }
+  const insertAt = loc.startTag.startOffset + 1 + node.tagName.length;
+  return html.slice(0, insertAt) + ' ' + attr + html.slice(insertAt);
+}
+
+/** Igual que spliceDvAttr pero para <body>/<html> (regex, como spliceRootTag). */
+function spliceDvAttrRoot(html, tag, dv) {
+  const tagRe = new RegExp('<(' + tag + ')\\b[^>]*>', 'i');
+  const m = html.match(tagRe);
+  if (!m) return null;
+  const tagStr = m[0];
+  const attrRe = /data-dv\s*=\s*("[^"]*"|'[^']*')/i;
+  const attr = `${DV_ATTR}="${dv}"`;
+  const newTag = attrRe.test(tagStr)
+    ? tagStr.replace(attrRe, attr)
+    : tagStr.replace(/>$/, ' ' + attr + '>');
+  return html.slice(0, m.index) + newTag + html.slice(m.index + tagStr.length);
+}
+
+/**
+ * Asigna data-dv a los nodos raíz de un fragmento HTML nuevo que no lo tengan.
+ * Devuelve { html, assigned: [...] }. Si ningún nodo raíz necesita id, devuelve
+ * el fragmento intacto (sin re-serializar con cheerio).
+ */
+function assignDvToFragment(fragment, firstId) {
+  const $f = cheerio.load(fragment, { xmlMode: false, decodeEntities: false }, false);
+  const roots = $f.root().children().toArray().filter(el => el.type === 'tag');
+  const existing = dvValues(fragment);
+  let next = parseInt(firstId, 10);
+  for (const v of existing) {
+    const n = parseInt(v, 10);
+    if (Number.isFinite(n) && n >= next) next = n + 1;
+  }
+  const missing = roots.filter(el => !el.attribs[DV_ATTR]);
+  if (missing.length === 0) return { html: fragment, assigned: existing };
+  const assigned = [...existing];
+  for (const el of missing) {
+    $f(el).attr(DV_ATTR, String(next));
+    assigned.push(String(next));
+    next++;
+  }
+  return { html: $f.html(), assigned };
+}
+
 /** Caso especial <body>/<html>: regex sobre el texto (parse5 no crea nodo en modo fragmento). */
 function spliceRootTag(html, tag, classAttr) {
   const tagRe = new RegExp('<(' + tag + ')\\b[^>]*>', 'i');
@@ -205,11 +396,16 @@ async function handleSave(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
   }
 
-  const { filePath, selector, index, newClasses } = body;
+  const { filePath, selector, index, newClasses, dv } = body;
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
+  const idx = Number.isInteger(index) ? index : 0;
   const matchCount = Number(body.matchCount || 1);
 
-  if (!filePath || typeof selector !== 'string' || index === undefined || typeof newClasses !== 'string') {
-    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, selector, index, newClasses' });
+  if (!filePath || (!hasDv && typeof selector !== 'string') || typeof newClasses !== 'string') {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector), newClasses' });
+  }
+  if (hasDv && !isDvValid(dv)) {
+    return sendJson(res, 400, { ok: false, error: 'data-dv inválido (solo [A-Za-z0-9_-], máx. 64 caracteres)' });
   }
 
   const absPath = resolveLayoutFile(filePath, layoutsDir);
@@ -218,11 +414,14 @@ async function handleSave(req, res, layoutsDir) {
   }
 
   // "main > ..." solo si el archivo destino es un layout de contenido
-  const cleanSelector = selector.replace(/^main(:nth-child\(\d+\))?\s*>\s*/, '');
+  const cleanSelector = typeof selector === 'string'
+    ? selector.replace(/^main(:nth-child\(\d+\))?\s*>\s*/, '')
+    : '';
 
   const safeClasses = newClasses.trim().replace(/"/g, '&quot;');
   const classAttr = 'class="' + safeClasses + '"';
-  const countTemplates = (s) => (s.match(/\{\{/g) || []).length;
+  // Los comentarios Hugo {{/* */}} no cuentan como plantillas (el marcador dv-next los usa)
+  const countTemplates = (s) => (stripHugoComments(s).match(/\{\{/g) || []).length;
 
   // 1) archivo pedido primero, luego el resto de layouts/ (partials incluidos)
   const candidates = [absPath, ...listLayoutFiles(layoutsDir).filter(f => f !== absPath)];
@@ -233,13 +432,43 @@ async function handleSave(req, res, layoutsDir) {
 
     let output = null;
     let usedSelector = null;
+    let usedDv = null;
+    let inRange = false;
 
-    if (cleanSelector === 'body' || cleanSelector === 'html') {
+    if (hasDv) {
+      // Con dv NUNCA se hace fallback al selector: una ref obsoleta debe dar 404,
+      // no editar por error otro elemento que ocupe la posición antigua.
+      const loc = locateByDvInFile(html, String(dv));
+      if (loc && loc.dup) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: `${DV_ATTR}="${loc.dup}" está duplicado en ${path.relative(layoutsDir, file)}. Corrígelo antes de seguir.`
+        });
+      }
+      if (loc && loc.ambiguous) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: `${DV_ATTR}="${dv}" aparece ${loc.ambiguous} veces en ${path.relative(layoutsDir, file)}.`
+        });
+      }
+      if (!loc) continue; // se sigue buscando el dv en el resto de layouts
+      usedDv = loc.usedDv || String(dv);
+      inRange = !!loc.inRange;
+      if (loc.rootTag) {
+        output = spliceRootTag(html, loc.rootTag, classAttr);
+        usedSelector = loc.rootTag;
+      } else {
+        output = spliceClassAttr(html, loc.node, classAttr);
+      }
+    } else if (cleanSelector === 'body' || cleanSelector === 'html') {
       output = spliceRootTag(html, cleanSelector, classAttr);
       if (output !== null) usedSelector = cleanSelector;
     } else {
-      const found = locateInHtml(html, cleanSelector, index);
+      const found = locateInHtml(html, cleanSelector, idx);
       if (found) {
+        const loc = found.node.sourceCodeLocation;
+        const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
+        inRange = isInRange(html, startOffset);
         output = spliceClassAttr(html, found.node, classAttr);
         usedSelector = found.usedSelector;
       }
@@ -263,6 +492,8 @@ async function handleSave(req, res, layoutsDir) {
       file: path.relative(layoutsDir, file).split(path.sep).join('/'),
       requestedFile: filePath,
       selector: usedSelector,
+      dv: usedDv,
+      inRange,
       matchCount,
       newClasses,
       message: matchCount > 1
@@ -271,9 +502,16 @@ async function handleSave(req, res, layoutsDir) {
     });
   }
 
+  if (hasDv) {
+    return sendJson(res, 404, {
+      ok: false,
+      error: `${DV_ATTR}="${dv}" no encontrado en ningún layout (¿elemento borrado o movido? La referencia antigua ya no vale)`
+    });
+  }
+
   return sendJson(res, 404, {
     ok: false,
-    error: `No se encontró el elemento: ${selector}[${index}] en ningún layout`
+    error: `No se encontró el elemento: ${selector}[${idx}] en ningún layout`
   });
 }
 
@@ -281,27 +519,71 @@ async function handleSave(req, res, layoutsDir) {
 /* Localización compartida (archivo pedido primero, luego layouts/**)  */
 /* ------------------------------------------------------------------ */
 
-function findLayoutTarget(layoutsDir, filePath, selector, index) {
+function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
   const absPath = resolveLayoutFile(filePath, layoutsDir);
   if (!absPath || !fs.existsSync(absPath)) {
     return { error: `Archivo de layout no encontrado: ${filePath}`, status: 404 };
   }
-  const cleanSelector = selector.replace(/^main(:nth-child\(\d+\))?\s*>\s*/, '');
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
+  if (hasDv && !isDvValid(dv)) {
+    return { error: 'data-dv inválido (solo [A-Za-z0-9_-], máx. 64 caracteres)', status: 400 };
+  }
+  const cleanSelector = typeof selector === 'string'
+    ? selector.replace(/^main(:nth-child\(\d+\))?\s*>\s*/, '')
+    : '';
+  if (!hasDv && !cleanSelector) {
+    return { error: 'Indica selector o dv', status: 400 };
+  }
+  const idx = Number.isInteger(index) ? index : 0;
   const candidates = [absPath, ...listLayoutFiles(layoutsDir).filter(f => f !== absPath)];
   for (const file of candidates) {
     let html;
     try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    const found = locateInHtml(html, cleanSelector, index);
-    if (found) {
-      return { file, html, node: found.node, usedSelector: found.usedSelector, cleanSelector };
+
+    let loc = null;
+    if (hasDv) {
+      // Con dv no hay fallback al selector (una ref obsoleta debe fallar, no reengancharse)
+      loc = locateByDvInFile(html, String(dv));
+      if (loc && loc.dup) {
+        return { error: `${DV_ATTR}="${loc.dup}" está duplicado en ${path.relative(layoutsDir, file)}. Corrígelo antes de seguir.`, status: 400 };
+      }
+      if (loc && loc.ambiguous) {
+        return { error: `${DV_ATTR}="${dv}" aparece ${loc.ambiguous} veces en ${path.relative(layoutsDir, file)}.`, status: 400 };
+      }
+    } else if (cleanSelector === 'body' || cleanSelector === 'html') {
+      loc = { rootTag: cleanSelector, inRange: false };
+    } else {
+      const found = locateInHtml(html, cleanSelector, idx);
+      if (found) {
+        const l = found.node.sourceCodeLocation;
+        const startOffset = l.startTag ? l.startTag.startOffset : (l.startOffset || 0);
+        loc = { node: found.node, usedSelector: found.usedSelector, inRange: isInRange(html, startOffset) };
+      }
+    }
+
+    if (loc) {
+      return {
+        file,
+        html,
+        node: loc.node || null,
+        rootTag: loc.rootTag || null,
+        usedSelector: loc.usedSelector || null,
+        usedDv: loc.usedDv || null,
+        cleanSelector,
+        inRange: !!loc.inRange
+      };
     }
   }
-  return { error: `No se encontró el elemento: ${selector}[${index}] en ningún layout`, status: 404 };
+  if (hasDv) {
+    return { error: `${DV_ATTR}="${dv}" no encontrado en ningún layout (¿elemento borrado o movido?)`, status: 404 };
+  }
+  return { error: `No se encontró el elemento: ${selector}[${idx}] en ningún layout`, status: 404 };
 }
 
 /** Escribe output en file si la guarda de plantillas lo permite. */
 function writeGuarded(file, html, output) {
-  const countTemplates = (s) => (s.match(/\{\{/g) || []).length;
+  // Los comentarios Hugo {{/* */}} no cuentan (el marcador dv-next los usa)
+  const countTemplates = (s) => (stripHugoComments(s).match(/\{\{/g) || []).length;
   if (countTemplates(output) !== countTemplates(html)) {
     return { error: 'Abortado: cambiaría las plantillas Hugo. Archivo no modificado.', status: 500 };
   }
@@ -311,6 +593,148 @@ function writeGuarded(file, html, output) {
   } catch (err) {
     return { error: `No se pudo escribir el archivo: ${err.message}`, status: 500 };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoint POST /assign-id  { filePath, selector, index, dv? }         */
+/*                                                                    */
+/* Fija data-dv="N" en el elemento del layout (N = max+1 del archivo,  */
+/* nunca reutilizado). Si el elemento ya tiene data-dv, devuelve el */
+/* existente (already: true). Si está dentro de {{ range }}/{{ if }},   */
+/* se rechaza con 409: un id estático se repetiría en el DOM.          */
+/* ------------------------------------------------------------------ */
+
+async function handleAssignId(req, res, layoutsDir) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
+  }
+
+  const { filePath, selector, index, dv } = body;
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
+  if (!filePath || (!hasDv && typeof selector !== 'string')) {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
+  }
+  if (hasDv && !isDvValid(dv)) {
+    return sendJson(res, 400, { ok: false, error: 'data-dv inválido (solo [A-Za-z0-9_-], máx. 64 caracteres)' });
+  }
+
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+
+  const relFile = path.relative(layoutsDir, target.file).split(path.sep).join('/');
+
+  // Auditoría primero: un data-dv duplicado en el archivo bloquea cualquier asignación
+  const dup = duplicateDv(target.html);
+  if (dup) {
+    return sendJson(res, 400, { ok: false, error: `${DV_ATTR}="${dup}" duplicado en ${relFile}. Corrígelo antes de asignar nuevos.` });
+  }
+
+  // Raíz (body/html): por regex, como spliceRootTag
+  if (target.rootTag) {
+    const m = target.html.match(new RegExp('<' + target.rootTag + '\\b[^>]*' + DV_ATTR + '\\s*=\\s*["\']([^"\']*)["\']', 'i'));
+    if (m) {
+      return sendJson(res, 200, { ok: true, dv: m[1], already: true, file: relFile, message: `Ya tenía ${DV_ATTR}="${m[1]}"` });
+    }
+    const chosen = hasDv ? String(dv) : nextDvId(target.html);
+    if (hasDv && dvValues(target.html).includes(chosen)) {
+      return sendJson(res, 409, { ok: false, error: `${DV_ATTR}="${chosen}" ya existe en ${relFile}` });
+    }
+    let output = spliceDvAttrRoot(target.html, target.rootTag, chosen);
+    if (output === null) return sendJson(res, 500, { ok: false, error: 'No se pudo localizar el tag raíz' });
+    output = withDvNextMarker(output, nextDvId(output));
+    const written = writeGuarded(target.file, target.html, output);
+    if (!written.ok) return sendJson(res, written.status, { ok: false, error: written.error });
+    return sendJson(res, 200, { ok: true, dv: chosen, file: relFile, message: `${DV_ATTR}="${chosen}" asignado a <${target.rootTag}> y guardado en disco` });
+  }
+
+  const node = target.node;
+  const loc = node.sourceCodeLocation;
+  if (!loc || !loc.startTag) {
+    return sendJson(res, 500, { ok: false, error: 'No hay offsets utilizables para asignar el id' });
+  }
+
+  // Ya tenía data-dv → devolver el existente sin tocar el archivo
+  if (node.attribs && node.attribs[DV_ATTR]) {
+    return sendJson(res, 200, {
+      ok: true,
+      dv: node.attribs[DV_ATTR],
+      already: true,
+      file: relFile,
+      inRange: target.inRange,
+      message: `El elemento ya tenía ${DV_ATTR}="${node.attribs[DV_ATTR]}"`
+    });
+  }
+
+  if (target.inRange) {
+    return sendJson(res, 409, {
+      ok: false,
+      error: 'El elemento está dentro de {{ range }}/{{ if }}/{{ with }}: no se le puede asignar data-dv estático (se repetiría en el DOM al renderizar). Edita la plantilla compartida con el selector posicional.'
+    });
+  }
+
+  let chosen;
+  if (hasDv) {
+    chosen = String(dv);
+    if (dvValues(target.html).includes(chosen)) {
+      return sendJson(res, 409, { ok: false, error: `${DV_ATTR}="${chosen}" ya existe en ${relFile}` });
+    }
+  } else {
+    chosen = nextDvId(target.html);
+  }
+
+  let output = spliceDvAttr(target.html, node, chosen);
+  if (output === null) {
+    return sendJson(res, 500, { ok: false, error: 'No se pudo escribir el atributo en el start tag' });
+  }
+  output = withDvNextMarker(output, nextDvId(output));
+  const written = writeGuarded(target.file, target.html, output);
+  if (!written.ok) return sendJson(res, written.status, { ok: false, error: written.error });
+
+  return sendJson(res, 200, {
+    ok: true,
+    dv: chosen,
+    file: relFile,
+    selector: target.usedSelector,
+    message: `${DV_ATTR}="${chosen}" asignado y guardado en disco`
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoint POST /locate  { filePath, selector, index, dv? }          */
+/*                                                                    */
+/* Consulta de sólo lectura: dónde cae el elemento y si está dentro  */
+/* de {{ range }}/{{ if }}/{{ with }} (inRange). El panel lo usa al    */
+/* seleccionar para avisar y para incluir inRange en la ref copiada.  */
+/* ------------------------------------------------------------------ */
+
+async function handleLocate(req, res, layoutsDir) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
+  }
+
+  const { filePath, selector, index, dv } = body;
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
+  if (!filePath || (!hasDv && typeof selector !== 'string')) {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
+  }
+
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+
+  return sendJson(res, 200, {
+    ok: true,
+    file: path.relative(layoutsDir, target.file).split(path.sep).join('/'),
+    inRange: target.inRange,
+    rootTag: !!target.rootTag,
+    dv: target.usedDv,
+    selector: target.usedSelector
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -325,13 +749,18 @@ async function handleDelete(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
   }
 
-  const { filePath, selector, index } = body;
-  if (!filePath || typeof selector !== 'string' || index === undefined) {
-    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, selector, index' });
+  const { filePath, selector, index, dv } = body;
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
+  if (!filePath || (!hasDv && typeof selector !== 'string')) {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+
+  if (target.rootTag) {
+    return sendJson(res, 400, { ok: false, error: `No se puede borrar <${target.rootTag}> con /delete` });
+  }
 
   // Guarda específica de /delete: se puede borrar un nodo que contenga {{ ... }}
   // (p. ej. {{ .Content }}), pero NO si al quitarlo quedarían plantillas de bloque
@@ -361,7 +790,8 @@ async function handleDelete(req, res, layoutsDir) {
     ok: true,
     file: path.relative(layoutsDir, target.file).split(path.sep).join('/'),
     selector: target.usedSelector,
-    message: 'Elemento eliminado del layout y guardado en disco'
+    dv: target.usedDv,
+    message: 'Elemento eliminado del layout y guardado en disco (su data-dv queda libre: no se reutiliza)'
   });
 }
 
@@ -377,23 +807,58 @@ async function handleInsertHtml(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
   }
 
-  const { filePath, selector, index, html } = body;
+  const { filePath, selector, index, html, dv } = body;
+  const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
   const position = ['before', 'after', 'prepend', 'append'].includes(body.position) ? body.position : 'append';
 
-  if (!filePath || typeof selector !== 'string' || index === undefined || typeof html !== 'string' || !html.trim()) {
-    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, selector, index, html' });
+  if (!filePath || (!hasDv && typeof selector !== 'string') || typeof html !== 'string' || !html.trim()) {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector), html' });
   }
   if (/\{\{/.test(html)) {
     return sendJson(res, 400, { ok: false, error: 'El HTML insertado no puede contener plantillas Hugo {{ }}' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
 
-  const output = insertHtmlAt(target.html, target.node, html.trim(), position);
+  // El bloque nuevo recibe data-dv automático (raíz del fragmento) para poder
+  // referenciarlo después. Dentro de {{ range }} no se asigna (se repetiría en el DOM).
+  let fragment = html.trim();
+  const assignedDv = [];
+  let dvWarning = null;
+  if (target.inRange) {
+    dvWarning = 'El destino está dentro de {{ range }}/{{ if }}: el bloque se inserta SIN data-dv (se repetiría en el DOM al renderizar).';
+  } else {
+    const dup = duplicateDv(target.html);
+    if (dup) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: `${DV_ATTR}="${dup}" duplicado en ${path.relative(layoutsDir, target.file)}. Corrígelo antes de insertar.`
+      });
+    }
+    const res = assignDvToFragment(fragment, nextDvId(target.html));
+    fragment = res.html;
+    assignedDv.push(...res.assigned);
+  }
+
+  let output;
+  if (target.rootTag) {
+    // body/html: insertar antes del cierre (regex, como spliceRootTag)
+    const closeRe = new RegExp('</' + target.rootTag + '\\s*>', 'i');
+    const m = target.html.match(closeRe);
+    if (!m) {
+      return sendJson(res, 500, { ok: false, error: `No se encontró </${target.rootTag}> para insertar` });
+    }
+    output = target.html.slice(0, m.index) + '\n' + fragment + '\n' + target.html.slice(m.index);
+  } else {
+    output = insertHtmlAt(target.html, target.node, fragment, position);
+  }
   if (output === null) {
     return sendJson(res, 500, { ok: false, error: 'No hay offsets utilizables para insertar en ese elemento' });
   }
+
+  // El marcador dv-next avanza aunque se borre después el bloque con el id más alto
+  output = withDvNextMarker(output, nextDvId(output));
 
   const written = writeGuarded(target.file, target.html, output);
   if (!written.ok) return sendJson(res, written.status, { ok: false, error: written.error });
@@ -402,8 +867,12 @@ async function handleInsertHtml(req, res, layoutsDir) {
     ok: true,
     file: path.relative(layoutsDir, target.file).split(path.sep).join('/'),
     selector: target.usedSelector,
+    dv: target.usedDv,
+    assignedDv,
+    inRange: target.inRange,
+    warning: dvWarning,
     position,
-    message: 'HTML insertado y guardado en disco'
+    message: 'HTML insertado y guardado en disco' + (assignedDv.length ? ` (data-dv: ${assignedDv.join(', ')})` : '')
   });
 }
 
@@ -596,6 +1065,16 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port =
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/assign-id') {
+      await handleAssignId(req, res, layoutsDir);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/locate') {
+      await handleLocate(req, res, layoutsDir);
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/delete') {
       await handleDelete(req, res, layoutsDir);
       return;
@@ -677,7 +1156,33 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, port =
   });
 }
 
-module.exports = { createBridge, selectorVariants, locateInHtml, findLayoutTarget, deleteNode, insertHtmlAt, resolveContentFile, expandEmmet, validateMarkdown, listContentFiles };
+module.exports = {
+  createBridge,
+  selectorVariants,
+  locateInHtml,
+  findLayoutTarget,
+  deleteNode,
+  insertHtmlAt,
+  resolveContentFile,
+  expandEmmet,
+  validateMarkdown,
+  listContentFiles,
+  DV_ATTR,
+  DV_NEXT_RE,
+  DV_NEXT_LEGACY_RE,
+  stripHugoComments,
+  dvValues,
+  nextDvId,
+  withDvNextMarker,
+  duplicateDv,
+  isDvValid,
+  isInRange,
+  locateByDvId,
+  locateByDvInFile,
+  spliceDvAttr,
+  spliceDvAttrRoot,
+  assignDvToFragment
+};
 
 if (require.main === module) {
   const projectRoot = process.cwd();

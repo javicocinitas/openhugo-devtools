@@ -271,7 +271,12 @@ test('POST /insert-html inserta dentro del elemento (append) y rechaza {{ }}', a
   });
   assert.strictEqual(r.status, 200);
   const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
-  assert.ok(after.includes('<p class="mt-4">nuevo</p></section>'));
+  assert.ok(after.includes('<p class="mt-4" data-dv="1">nuevo</p></section>'), 'el bloque nuevo lleva data-dv automático');
+  // el marcador es comentario HUGO (nunca HTML: rompería el baseof de las plantillas define)
+  assert.ok(after.includes('{{/* openhugo-devtools:dv-next=2 */}}'), 'el marcador dv-next avanza como comentario Hugo');
+  assert.ok(!after.includes('<!-- openhugo-devtools:dv-next'), 'nunca como comentario HTML');
+  // en plantillas {{ define }} el marcador va DENTRO del bloque, tras la primera línea
+  assert.ok(after.indexOf('dv-next=2') > after.indexOf('{{ define "main" }}') && after.indexOf('dv-next=2') < after.indexOf('<section'), 'marcador dentro del bloque define');
   assert.ok(after.includes('{{ define "main" }}'));
   const bad = await post(base, '/insert-html', {
     filePath: 'layouts/index.html', selector: 'section', index: 0, html: '<p>{{ .Title }}</p>'
@@ -519,5 +524,291 @@ test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref'
   assert.ok(text.includes('>Copiar ref<'), 'botón sin icono');
   assert.ok(!text.includes('vi-count'), 'sin aviso de cambio múltiple (falso positivo)');
   assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="bloque"') && text.includes('data-tab="textos"'), 'las tres pestañas');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+/* ------------------------------------------------------------------ */
+/* data-dv: identificación estable por id numérico por archivo       */
+/* ------------------------------------------------------------------ */
+
+const { nextDvId, duplicateDv, isInRange, assignDvToFragment } = require('../src/bridge.js');
+
+test('helpers data-dv: nextDvId usa el marcador dv-next y nunca reutiliza tras borrar; duplicateDv detecta repetidos', () => {
+  assert.strictEqual(nextDvId('<section></section>'), '1');
+  assert.strictEqual(nextDvId('<section data-dv="3"></section><p data-dv="7">x</p>'), '8');
+  assert.strictEqual(nextDvId('<p data-dv="abc">x</p>'), '1'); // no numérico → se ignora
+  // el marcador sobrevive al borrado: si se borró el elemento con dv=9, el siguiente no es 9
+  assert.strictEqual(nextDvId('<section data-dv="1"></section>\n{{/* openhugo-devtools:dv-next=10 */}}'), '10');
+  // también se lee el marcador antiguo en comentario HTML (migración)
+  assert.strictEqual(nextDvId('<section data-dv="1"></section>\n<!-- openhugo-devtools:dv-next=10 -->'), '10');
+  assert.strictEqual(duplicateDv('<a data-dv="2"></a><b data-dv="2"></b>'), '2');
+  assert.strictEqual(duplicateDv('<a data-dv="2"></a><b data-dv="3"></b>'), null);
+});
+
+test('helpers data-dv: isInRange detecta {{ range }}/{{ if }} abiertos antes del elemento', () => {
+  const html = '{{ define "main" }}\n{{ range .Pages }}\n<article class="card">x</article>\n{{ end }}\n<section class="fuera">y</section>\n';
+  assert.strictEqual(isInRange(html, html.indexOf('<article')), true);
+  assert.strictEqual(isInRange(html, html.indexOf('<section class="fuera"')), false);
+  assert.strictEqual(isInRange('{{ if .X }}<p>a</p>{{ end }}<p>b</p>', 40), false); // tras el end
+});
+
+test('assignDvToFragment asigna ids a la raíz del fragmento y no re-serializa si ya los tiene', () => {
+  const r1 = assignDvToFragment('<section class="a"><p>x</p></section>', '4');
+  assert.deepStrictEqual(r1.assigned, ['4']);
+  assert.ok(r1.html.includes('data-dv="4"'));
+  assert.ok(r1.html.includes('<p>x</p>'));
+  const frag = '<div data-dv="9">x</div>';
+  const r2 = assignDvToFragment(frag, '4');
+  assert.strictEqual(r2.html, frag); // intacto, sin tocar
+  assert.deepStrictEqual(r2.assigned, ['9']);
+  const r3 = assignDvToFragment('<div>a</div><p>b</p>', '4');
+  assert.deepStrictEqual(r3.assigned, ['4', '5']);
+});
+
+test('POST /assign-id fija data-dv="1", luego "2" (monotónico) y es idempotente', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section class="py-16"><h1>Hola</h1></section>\n<div class="caja">x</div>\n'
+  );
+  const { server, base } = await startBridge(dir);
+
+  const r1 = await post(base, '/assign-id', { filePath: 'layouts/index.html', selector: 'section', index: 0 });
+  assert.strictEqual(r1.status, 200);
+  assert.strictEqual(r1.body.dv, '1');
+
+  const r2 = await post(base, '/assign-id', { filePath: 'layouts/index.html', selector: 'div', index: 0 });
+  assert.strictEqual(r2.body.dv, '2');
+
+  // idempotente: repetir sobre el mismo elemento devuelve el existente
+  const r3 = await post(base, '/assign-id', { filePath: 'layouts/index.html', selector: 'section', index: 0 });
+  assert.strictEqual(r3.status, 200);
+  assert.strictEqual(r3.body.dv, '1');
+  assert.strictEqual(r3.body.already, true);
+
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('<section data-dv="1" class="py-16">') || after.includes('<section class="py-16" data-dv="1">'));
+  assert.ok(after.includes('data-dv="2"'));
+  assert.ok(after.includes('{{ define "main" }}'));
+  // marcador como comentario Hugo DENTRO del bloque define (nunca HTML, nunca fuera del bloque)
+  assert.ok(after.includes('{{/* openhugo-devtools:dv-next=3 */}}'), 'marcador dv-next=3 como comentario Hugo');
+  assert.ok(after.indexOf('dv-next=3') > after.indexOf('{{ define "main" }}'), 'dentro del bloque define');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('withDvNextMarker: dentro del bloque define en plantillas define, al final en el resto; migra el marcador HTML antiguo', () => {
+  const { withDvNextMarker } = require('../src/bridge.js');
+  const def = '{{ define "main" }}\n<section>x</section>\n{{ end }}\n';
+  const outDef = withDvNextMarker(def, '5');
+  assert.ok(outDef.startsWith('{{ define "main" }}\n{{/* openhugo-devtools:dv-next=5 */}}'), 'tras la línea define');
+  assert.ok(outDef.includes('{{ end }}'));
+  assert.ok(!outDef.includes('<!--'), 'sin comentario HTML');
+
+  const plain = '<!DOCTYPE html>\n<html><body>x</body></html>\n';
+  const outPlain = withDvNextMarker(plain, '7');
+  assert.ok(outPlain.trimEnd().endsWith('{{/* openhugo-devtools:dv-next=7 */}}'), 'al final en archivo de cuerpo literal');
+
+  const legacy = '{{ define "main" }}\n<section>x</section>\n{{ end }}\n<!-- openhugo-devtools:dv-next=9 -->\n';
+  const outLegacy = withDvNextMarker(legacy, '10');
+  assert.ok(!outLegacy.includes('<!--'), 'el marcador HTML antiguo se elimina');
+  assert.ok(outLegacy.includes('{{/* openhugo-devtools:dv-next=10 */}}'), 'y se reescribe como comentario Hugo');
+
+  // reemplazo in situ si ya existe
+  const again = withDvNextMarker(outDef, '6');
+  assert.ok(again.includes('dv-next=6') && !again.includes('dv-next=5'), 'actualiza el existente');
+  assert.strictEqual((again.match(/dv-next=/g) || []).length, 1, 'un solo marcador');
+});
+
+test('POST /assign-id dentro de {{ range }} se rechaza (409) y no toca el archivo', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ range .Pages }}\n<article class="card">x</article>\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const before = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  const r = await post(base, '/assign-id', { filePath: 'layouts/index.html', selector: 'article', index: 0 });
+  assert.strictEqual(r.status, 409);
+  assert.ok(r.body.error.includes('range'));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8'), before);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /assign-id con data-dv duplicado en el archivo → 400 (auditoría)', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section data-dv="2" class="a">x</section>\n<div data-dv="2" class="b">y</div>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/assign-id', { filePath: 'layouts/index.html', selector: 'section', index: 0 });
+  assert.strictEqual(r.status, 400);
+  assert.ok(r.body.error.includes('duplicado'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save con dv edita el elemento correcto aunque la posición haya cambiado (sin fallback a selector)', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section data-dv="1" class="py-16"><h1>Hola</h1></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+
+  // Otro elemento se inserta ANTES: el selector posicional de section cambiaría
+  let html = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  html = html.replace('{{ define "main" }}\n', '{{ define "main" }}\n<header class="nuevo">n</header>\n');
+  fs.writeFileSync(path.join(dir, 'layouts', 'index.html'), html);
+
+  // dv=1 con un selector posicional "fantasma" que ya no apuntaría a section: gana el dv
+  const r = await post(base, '/save', {
+    filePath: 'layouts/index.html',
+    dv: '1',
+    selector: 'header:nth-child(2)',
+    index: 0,
+    newClasses: 'py-32'
+  });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.dv, '1');
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('<section data-dv="1" class="py-32">'));
+  assert.ok(after.includes('<header class="nuevo">')); // el otro elemento, intacto
+
+  // dv inexistente → 404 y NUNCA cae al selector (no edita otro elemento por error)
+  const r2 = await post(base, '/save', {
+    filePath: 'layouts/index.html',
+    dv: '99',
+    selector: 'section',
+    index: 0,
+    newClasses: 'pwned'
+  });
+  assert.strictEqual(r2.status, 404);
+  const after2 = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(!after2.includes('pwned'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /insert-html asigna data-dv automático al bloque nuevo y no reutiliza tras borrar', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section data-dv="1" class="py-16"><h1>Hola</h1></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+
+  const r1 = await post(base, '/insert-html', {
+    filePath: 'layouts/index.html', dv: '1', selector: 'section', index: 0,
+    html: '<section class="bloque-a">A</section>', position: 'after'
+  });
+  assert.strictEqual(r1.status, 200);
+  assert.deepStrictEqual(r1.body.assignedDv, ['2']);
+
+  // borrar el bloque con data-dv=2
+  const rDel = await post(base, '/delete', { filePath: 'layouts/index.html', dv: '2', selector: 'section:nth-child(2)', index: 0 });
+  assert.strictEqual(rDel.status, 200);
+
+  // el siguiente insertado NO reutiliza el 2: coge el 3
+  const r2 = await post(base, '/insert-html', {
+    filePath: 'layouts/index.html', dv: '1', selector: 'section', index: 0,
+    html: '<section class="bloque-b">B</section>', position: 'after'
+  });
+  assert.strictEqual(r2.status, 200);
+  assert.deepStrictEqual(r2.body.assignedDv, ['3']);
+
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('<section class="bloque-b" data-dv="3">') || after.includes('<section data-dv="3" class="bloque-b">'));
+  assert.ok(!after.includes('bloque-a'));
+  assert.ok(after.includes('{{ define "main" }}'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /insert-html dentro de {{ range }} inserta sin data-dv y avisa', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ range .Pages }}\n<article class="card">x</article>\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/insert-html', {
+    filePath: 'layouts/index.html',
+    selector: 'article',
+    index: 0,
+    html: '<p class="extra">nuevo</p>',
+    position: 'append'
+  });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.inRange, true);
+  assert.deepStrictEqual(r.body.assignedDv, []);
+  assert.ok(r.body.warning && r.body.warning.includes('range'));
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('<p class="extra">nuevo</p>'));
+  assert.ok(!after.includes('data-dv'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save por dv en body (regex) funciona', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const r1 = await post(base, '/assign-id', { filePath: 'layouts/_default/baseof.html', selector: 'body', index: 0 });
+  assert.strictEqual(r1.status, 200);
+  assert.strictEqual(r1.body.dv, '1');
+  const r2 = await post(base, '/save', { filePath: 'layouts/_default/baseof.html', dv: '1', selector: 'body', index: 0, newClasses: 'bg-slate-100' });
+  assert.strictEqual(r2.status, 200);
+  assert.strictEqual(r2.body.dv, '1');
+  const after = fs.readFileSync(path.join(dir, 'layouts', '_default', 'baseof.html'), 'utf8');
+  assert.ok(/<body[^>]*data-dv="1"[^>]*class="bg-slate-100"|<body[^>]*class="bg-slate-100"[^>]*data-dv="1"/.test(after));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+/* ------------------------------------------------------------------ */
+/* POST /locate (inRange)                                             */
+/* ------------------------------------------------------------------ */
+
+test('POST /locate marca inRange=true dentro de {{ range }} y false fuera; funciona con dv', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ range .Pages }}\n<article class="card"><h2>{{ .Title }}</h2></article>\n{{ end }}\n<section data-dv="4" class="fuera"><p>x</p></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+
+  const inRange = await post(base, '/locate', { filePath: 'layouts/index.html', selector: 'article > h2', index: 0 });
+  assert.strictEqual(inRange.status, 200);
+  assert.strictEqual(inRange.body.ok, true);
+  assert.strictEqual(inRange.body.inRange, true);
+
+  const fuera = await post(base, '/locate', { filePath: 'layouts/index.html', selector: 'section > p', index: 0 });
+  assert.strictEqual(fuera.body.inRange, false);
+
+  const byDv = await post(base, '/locate', { filePath: 'layouts/index.html', dv: '4', selector: 'section', index: 0 });
+  assert.strictEqual(byDv.status, 200);
+  assert.strictEqual(byDv.body.dv, '4');
+  assert.strictEqual(byDv.body.inRange, false);
+
+  const missing = await post(base, '/locate', { filePath: 'layouts/index.html', dv: '99', selector: 'section', index: 0 });
+  assert.strictEqual(missing.status, 404); // dv obsoleto: 404, sin fallback
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('el cliente consulta /locate al seleccionar y mete inRange en la ref copiada', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes("'/locate'"), 'llama a POST /locate');
+  assert.ok(text.includes('vi-inrange'), 'aviso de plantilla compartida en el panel');
+  assert.ok(text.includes('inRange: currentInRange'), 'inRange en el payload de Copiar ref');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('el cliente sirve el botón Fijar id y la etiqueta usa data-dv (sin primera clase)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('vi-assign-id'), 'botón Fijar id');
+  assert.ok(text.includes('/assign-id'), 'llama a POST /assign-id');
+  assert.ok(text.includes("[data-dv=' + dv + ']'") || text.includes('[data-dv='), 'shortLabel muestra data-dv');
+  assert.ok(!text.includes('primeraClase') || !text.includes("split(/\\s+/)[0]"), 'ya no se identifica por la primera clase');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });

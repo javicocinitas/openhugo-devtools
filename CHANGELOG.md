@@ -2,6 +2,18 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.7.0] - 2026-12-14
+
+### Añadido
+- **Identificación estable por `data-dv="N"`** (id numérico único por archivo, monotónico y nunca reutilizado) como forma principal de referenciar elementos, en vez de la primera clase CSS o el selector posicional:
+  - Nuevo endpoint `POST /assign-id { filePath, selector, index, dv? }`: fija `data-dv="N"` en el elemento del layout (N = siguiente libre). Botón **Fijar id** en la cabecera del panel. Idempotente (si ya tiene id, lo devuelve).
+  - `POST /save`, `/delete` e `/insert-html` aceptan `dv`: si viene, se localiza **sólo** por `data-dv` (archivo pedido y luego todo `layouts/**`) y **nunca** se hace fallback al selector posicional: una ref obsoleta da 404 alto y claro en vez de editar otro elemento. Sin `dv`, el selector `tag:nth-child(n)` sigue siendo el fallback.
+  - `POST /insert-html` asigna `data-dv` automático a la raíz del bloque insertado y lo devuelve en `assignedDv`.
+  - **Contador persistente por archivo** como comentario Hugo `{{/* openhugo-devtools:dv-next=N */}}` (nunca se renderiza; en plantillas `{{ define }}` va dentro del bloque, tras la primera línea; en el resto, al final). El siguiente id es `max(marcador, max data-dv + 1)`, así que borrar el elemento con el número más alto no provoca reutilización. Auditable con `grep -o 'dv-next=[0-9]*' layouts/**/*.html`. **Importante:** como comentario HTML `<!-- ... -->` rompía las plantillas `{{ define }}` (texto literal fuera del bloque → Hugo no envuelve con `baseof.html` → página en blanco); por eso siempre comentario Hugo. La guarda de plantillas cuenta `{{` ignorando comentarios Hugo.
+  - Guardas: `data-dv` duplicado en un archivo → 400; elemento dentro de `{{ range }}/{{ if }}/{{ with }}` → no se asigna id estático (se repetiría en el DOM), `/assign-id` devuelve 409 y la respuesta lleva `inRange: true` (resuelve el pendiente de detectar el bucle desde el puente).
+  - **Copiar ref** ahora copia `{ url, filePath, dv, selector, index, matchCount, contentFile, outerHTML }` (dv primero; selector como fallback). La etiqueta del panel pasa de `tag#id.primeraClase` a `tag#id[data-dv=N]`; el tooltip de inspección muestra el `data-dv`.
+- Tests nuevos (36 en total): helpers (`nextDvId` con marcador, `duplicateDv`, `isInRange`, `assignDvToFragment`), `/assign-id` (monotónico, idempotente, 409 en range, 400 en duplicado), `/save` por dv (edita el correcto aunque cambie la posición; dv inexistente → 404 sin fallback), `/insert-html` con dv automático y no reutilización tras borrar, `/save` por dv en `body` (regex).
+
 ## [0.6.4] - 2026-12-13
 
 ### Eliminado

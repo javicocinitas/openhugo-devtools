@@ -39,6 +39,8 @@
   let currentFilePath = '';
   let currentSelector = '';
   let currentIndex = 0;
+  let currentDv = ''; // data-dv del elemento seleccionado ('' = sin etiquetar todavía)
+  let currentInRange = false; // true si el elemento está dentro de {{ range }}/{{ if }}/{{ with }}
 
   /* ------------------------------------------------------------------ */
   /* Utilidades                                                         */
@@ -72,14 +74,14 @@
     return 0;
   }
 
-  // Etiqueta corta del elemento SOLO (sin padres): tag#id.primeraClase
+  // Etiqueta corta del elemento SOLO (sin padres): tag#id[data-dv=N]
+  // La identidad es data-dv (estable ante borrados/inserciones); la primera
+  // clase ya NO se usa como identificador porque cambia con la maquetación.
   function shortLabel(el) {
     let label = el.tagName.toLowerCase();
     if (el.id) label += '#' + el.id;
-    if (el.className && typeof el.className === 'string') {
-      const first = el.className.trim().split(/\s+/)[0];
-      if (first) label += '.' + first;
-    }
+    const dv = el.getAttribute('data-dv');
+    if (dv) label += '[data-dv=' + dv + ']';
     return label;
   }
 
@@ -211,6 +213,7 @@
       .vi-head { display: flex; flex-direction: column; gap: 6px; }
       .vi-ref-row { display: flex; align-items: center; gap: 8px; }
       .vi-ref { font-family: ui-monospace, monospace; font-size: 12px; color: #334155; font-weight: 600; word-break: break-all; }
+      .vi-warn { display: none; font-size: 11px; color: #b45309; line-height: 1.4; }
       .vi-tabs { display: flex; gap: 4px; border-bottom: 1px solid #e2e8f0; margin-top: 4px; }
       .vi-tab { flex: 1; padding: 6px 10px; font-size: 12px; font-weight: 600; background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; color: #64748b; }
       .vi-tab:hover { color: #334155; }
@@ -229,8 +232,10 @@
           <div class="vi-plain" id="vi-file">layouts/_default/single.html</div>
           <div class="vi-ref-row">
             <div class="vi-ref" id="vi-ref">—</div>
-            <button class="vi-btn sm" id="vi-copy-ref" title="Copiar referencia (archivo+selector+index) para una IA">Copiar ref</button>
+            <button class="vi-btn sm" id="vi-assign-id" title="Fijar data-dv en el layout (id numérico estable para la IA)">Fijar id</button>
+            <button class="vi-btn sm" id="vi-copy-ref" title="Copiar referencia (archivo+dv+selector+index+inRange) para una IA">Copiar ref</button>
           </div>
+          <div class="vi-warn" id="vi-inrange"></div>
         </div>
         <div class="vi-tabs">
           <button class="vi-tab active" data-tab="estilo">Estilo</button>
@@ -294,6 +299,8 @@
     const toast = $('#vi-toast');
     const refEl = $('#vi-ref');
     const btnCopyRef = $('#vi-copy-ref');
+    const btnAssignId = $('#vi-assign-id');
+    const inrangeEl = $('#vi-inrange');
 
     const emmetTarget = $('#vi-emmet-target');
     const emmetInput = $('#vi-emmet-input');
@@ -377,6 +384,9 @@
     function hidePanel() {
       panelEl.style.display = 'none';
       currentTarget = null;
+      currentDv = '';
+      currentInRange = false;
+      inrangeEl.style.display = 'none';
       textarea.value = '';
       clearEmmetPreview();
       document.documentElement.style.pointerEvents = 'auto';
@@ -411,11 +421,39 @@
       currentFilePath = detectCurrentFile(el);
       currentSelector = getStrictSelector(el);
       currentIndex = getElementIndex(el);
+      currentDv = el.getAttribute('data-dv') || '';
+      currentInRange = false;
+      inrangeEl.style.display = 'none';
 
       fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
       refEl.textContent = shortLabel(el);
+      btnAssignId.style.display = currentDv ? 'none' : '';
       clearEmmetPreview();
-      emmetTarget.textContent = currentFilePath + ' · ' + currentSelector;
+
+      // ¿El elemento vive dentro de {{ range }}/{{ if }}/{{ with }}? (plantilla compartida:
+      // no puede llevar data-dv estático; los textos/url/clases por instancia van en el .md)
+      fetch(BRIDGE_BASE + '/locate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filePath: currentFilePath,
+          dv: currentDv || undefined,
+          selector: currentSelector,
+          index: currentIndex
+        })
+      })
+        .then(r => r.json())
+        .then(j => {
+          if (!currentTarget || !j || !j.ok) return;
+          currentInRange = !!j.inRange;
+          if (currentInRange) {
+            inrangeEl.textContent = 'dentro de {{ range }}: plantilla compartida — no lleva data-dv. Textos/url/clases por instancia: ' + guessContentFile() + '. Cambiar la plantilla afecta a todos los elementos del bucle.';
+            inrangeEl.style.display = '';
+            btnAssignId.style.display = 'none'; // un id estático se repetiría en el DOM
+          }
+        })
+        .catch(() => { /* el puente puede no estar; el resto del panel sigue funcionando */ });
+      emmetTarget.textContent = currentFilePath + ' · ' + (currentDv ? '[data-dv=' + currentDv + ']' : currentSelector);
       mdFileEl.textContent = guessContentFile();
       textarea.value = originalClasses;
       syncHighlight();
@@ -424,7 +462,7 @@
       showTab('estilo'); // al seleccionar un elemento nuevo, siempre se abre en Estilo
       // Al abrirse el panel, el modo inspección queda oculto/pausado
       pauseInspection();
-      console.log('[visual-inspector] Clases cargadas:', originalClasses, '| selector:', currentSelector, '| archivo:', currentFilePath);
+      console.log('[visual-inspector] Clases cargadas:', originalClasses, '| selector:', currentSelector, '| dv:', currentDv, '| archivo:', currentFilePath);
     }
 
     btnClose.addEventListener('click', hidePanel);
@@ -435,20 +473,56 @@
       t.addEventListener('click', () => showTab(t.dataset.tab));
     });
 
-    // Copiar referencia (archivo + selector + index…) como JSON para una IA externa
+    // Copiar referencia (archivo + dv + selector + index…) como JSON para una IA externa.
+    // dv es la identidad estable; selector/index quedan como fallback para elementos sin etiquetar.
     btnCopyRef.addEventListener('click', () => {
       if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      let matchCount = 1;
+      try { matchCount = Math.max(1, document.querySelectorAll(currentSelector).length); } catch { /* selector no aplicable al DOM */ }
       const payload = {
         url: window.location.pathname,
         filePath: currentFilePath,
+        dv: currentDv || null,
+        inRange: currentInRange,
         selector: currentSelector,
         index: currentIndex,
+        matchCount,
         contentFile: guessContentFile(),
         outerHTML: (currentTarget.outerHTML || '').slice(0, 1500)
       };
       navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
         .then(() => showToast('Referencia copiada'))
         .catch(() => showToast('Error al copiar'));
+    });
+
+    // Fijar id: POST /assign-id → el puente escribe data-dv="N" (max+1 del archivo) en el layout
+    btnAssignId.addEventListener('click', async () => {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
+      try {
+        const r = await fetch(BRIDGE_BASE + '/assign-id', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filePath: currentFilePath,
+            selector: currentSelector,
+            index: currentIndex,
+            dv: currentDv || undefined
+          })
+        });
+        const j = await r.json();
+        if (r.ok && j.ok) {
+          currentDv = String(j.dv);
+          currentTarget.setAttribute('data-dv', currentDv);
+          refEl.textContent = shortLabel(currentTarget);
+          btnAssignId.style.display = 'none';
+          showToast(j.already ? `Ya tenía data-dv=${j.dv}` : `data-dv=${j.dv} fijado en ${j.file || currentFilePath} — Hugo recarga solo`, 'vi-toast success');
+        } else {
+          showToast('Error: ' + (j.error || 'desconocido'));
+        }
+      } catch (err) {
+        showToast('No se pudo contactar con el puente (puerto 3000)');
+        console.error(err);
+      }
     });
 
     textarea.addEventListener('input', () => {
@@ -480,6 +554,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             filePath: currentFilePath,
+            dv: currentDv || undefined,
             selector: currentSelector,
             index: currentIndex,
             newClasses: newClasses
@@ -487,7 +562,11 @@
         });
         const result = await response.json();
         if (response.ok && result.ok) {
-          showToast('Guardado en disco', 'vi-toast success');
+          if (result.inRange || currentInRange) {
+            showToast('Guardado en disco — plantilla compartida: afecta a todos los elementos del bucle', 'vi-toast success');
+          } else {
+            showToast('Guardado en disco', 'vi-toast success');
+          }
           originalClasses = newClasses;
         } else {
           showToast('Error: ' + (result.error || 'desconocido'));
@@ -570,6 +649,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             filePath: currentFilePath,
+            dv: currentDv || undefined,
             selector: currentSelector,
             index: currentIndex,
             html,
@@ -578,7 +658,9 @@
         });
         const j = await r.json();
         if (r.ok && j.ok) {
-          showToast('Bloque insertado en ' + (j.file || currentFilePath) + ' — Hugo recarga solo', 'vi-toast success');
+          const dvTxt = (j.assignedDv && j.assignedDv.length) ? ' · data-dv=' + j.assignedDv.join(',') : '';
+          showToast('Bloque insertado en ' + (j.file || currentFilePath) + dvTxt + ' — Hugo recarga solo', 'vi-toast success');
+          if (j.warning) console.warn('[visual-inspector]', j.warning);
           clearEmmetPreview();
         } else {
           showToast('Error: ' + (j.error || 'desconocido'));
@@ -641,7 +723,8 @@
       hoverOverlay.style.top = rect.top + 'px';
       hoverOverlay.style.width = rect.width + 'px';
       hoverOverlay.style.height = rect.height + 'px';
-      hoverTooltip.textContent = '<' + el.tagName.toLowerCase() + '>';
+      const dv = el.getAttribute('data-dv');
+      hoverTooltip.textContent = '<' + el.tagName.toLowerCase() + (dv ? ' data-dv="' + dv + '"' : '') + '>';
       // tooltip siempre dentro del viewport (nunca provoca scroll)
       let tx = rect.left + 6;
       if (tx + 120 > window.innerWidth) tx = window.innerWidth - 126;
