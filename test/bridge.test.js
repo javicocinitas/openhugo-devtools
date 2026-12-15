@@ -934,6 +934,7 @@ test('el cliente ya no tiene botón Fijar id (el dv se fija solo al guardar) y t
   assert.ok(text.includes("e.code === 'KeyD'"), 'alias ⌃⇧D (Ctrl+Shift+D) para el panel, sin Option');
   assert.ok(text.includes('__viDebug'), 'overlay de depuración de teclas (window.__viDebug)');
   assert.ok(text.includes('togglePanel'), 'togglePanel abrir/cerrar panel');
+  assert.ok(text.includes('if (!inspectorEnabled) enableInspector();'), 'al cerrar el panel con el atajo entra en modo inspección (resaltado)');
   assert.ok(text.includes('lastTarget'), 'reabre sobre el último elemento (isConnected)');
   assert.ok(text.includes('[data-dv='), 'shortLabel muestra data-dv');
   server.closeAllConnections && server.closeAllConnections(); server.close();

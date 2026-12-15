@@ -408,13 +408,15 @@
       dockButton();
     }
 
-    // ⌥< (Alt+<): abrir/cerrar el panel. Si el último elemento seleccionado sigue
-    // en el DOM, el panel reaparece sobre él; si no, entra en modo inspección
-    // para elegir un elemento con un clic.
+    // ⌥< / ⌃⇧D: abrir/cerrar el panel. Si el último elemento seleccionado sigue
+    // en el DOM, el panel reaparece sobre él; si no, entra en modo inspección.
+    // Al CERRAR el panel con el atajo se entra en modo inspección (resaltado activo),
+    // para poder clicar otro elemento directamente.
     function togglePanel() {
       if (panelEl.style.display === 'flex') {
         if (emmetDirty) showToast('Había cambios sin aplicar en la pestaña Estructura');
         hidePanel();
+        if (!inspectorEnabled) enableInspector();
         return;
       }
       if (lastTarget && lastTarget.isConnected) openInspector(lastTarget);

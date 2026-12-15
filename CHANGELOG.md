@@ -2,6 +2,11 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.10.5] - 2026-12-15
+
+### Mejorado
+- **Al cerrar el panel con el atajo (⌥< o ⌃⇧D) se entra en modo inspección automáticamente** (`enableInspector()` si no estaba activo): el resaltado hover vuelve al instante para clicar otro elemento. Verificado en navegador real: ⌃⇧D → inspección ON → hover resalta → clic abre panel → ⌃⇧D cierra y reanuda inspección → hover resalta de nuevo → ⌃⇧D reabre el panel sobre el último elemento.
+
 ## [0.10.4] - 2026-12-15
 
 ### Añadido
