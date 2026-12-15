@@ -911,23 +911,41 @@
     /* Atajo Alt + E                                                      */
     /* ------------------------------------------------------------------ */
 
+    // Overlay de depuración opcional: en consola, window.__viDebug = true → cada keydown
+    // se muestra arriba a la izquierda 1.2s (key · code · modificadores). Para diagnosticar
+    // en el navegador real qué llega realmente con ⌥E / ⌥<.
+    let keyOverlay = null;
+    function showKeyOverlay(e) {
+      if (!keyOverlay) {
+        keyOverlay = document.createElement('div');
+        keyOverlay.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483648;background:#0f172a;color:#fff;font:12px ui-monospace,monospace;padding:6px 10px;border-radius:6px;pointer-events:none;white-space:pre;';
+        document.body.appendChild(keyOverlay);
+      }
+      keyOverlay.textContent = `key=${e.key} code=${e.code}\nalt=${e.altKey} shift=${e.shiftKey} ctrl=${e.ctrlKey} meta=${e.metaKey}`;
+      clearTimeout(keyOverlay._t);
+      keyOverlay._t = setTimeout(() => { keyOverlay.textContent = ''; }, 1200);
+    }
+
     // En window con capture: así el atajo llega aunque otro handler de la página
     // haga stopPropagation en un nodo intermedio.
     window.addEventListener('keydown', (e) => {
-      // En Mac con Option (⌥) pulsado, e.key llega como el carácter compuesto (⌥E → ´, ⌥< → «),
-      // así que además de e.key se comprueba e.code (físico, estable en cualquier layout).
-      if (e.altKey && (e.code === 'IntlBackslash' || e.code === 'KeyE' || e.key === '<' || e.key === '«')) {
+      if (window.__viDebug) showKeyOverlay(e);
+      // En Mac con Option (⌥) pulsado, e.key llega como carácter compuesto según el layout
+      // (⌥< ISO → «, ⌥⇧, ANSI → ≤, ⌥E → ´), así que NO se usa e.key: sólo e.code físico.
+      // ⌥< : ISO → code 'IntlBackslash' sin shift · ANSI → code 'Comma' con shift (⇧, = <).
+      const isAltE = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyE';
+      const isAltLess = e.altKey && !e.metaKey && !e.ctrlKey &&
+        ((e.code === 'IntlBackslash' && !e.shiftKey) || (e.code === 'Comma' && e.shiftKey));
+      if (e.altKey && (isAltE || isAltLess || e.code === 'IntlBackslash' || e.code === 'Comma' || e.code === 'KeyE')) {
         console.log('[visual-inspector] atajo?', JSON.stringify({ key: e.key, code: e.code, alt: e.altKey, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey }));
       }
-      if (e.altKey && (e.key.toLowerCase() === 'e' || e.code === 'KeyE')) {
+      if (isAltE) {
         e.preventDefault();
         if (inspectorEnabled) disableInspector();
         else enableInspector();
       }
       // ⌥< (Option + < en Mac, dos teclas de la mano izquierda): abrir/cerrar el panel.
-      // ISO: e.code 'IntlBackslash' (con ⌥, e.key es «). ANSI: < es ⇧, → e.code 'Comma' y e.key '<'.
-      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key !== '>' &&
-          (e.code === 'IntlBackslash' || e.key === '<' || e.key === '«')) {
+      if (isAltLess) {
         e.preventDefault();
         togglePanel();
       }

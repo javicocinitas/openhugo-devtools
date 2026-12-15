@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-15 — Atajos sólo por e.code físico + overlay de depuración __viDebug (v0.10.3)
+- **Decisión:** los atajos (⌥E, ⌥<) se detectan **únicamente por `e.code` + modificadores**, nunca por `e.key` cuando Option está pulsado: en macOS `e.key` con ⌥ es un carácter compuesto que depende del layout (ISO ⌥< → «; ANSI ⌥⇧, → ≤; ⌥E → ´ dead key), así que comparar `e.key === '<'` fallaba según teclado. Ahora: ⌥E = `altKey && code==='KeyE'`; ⌥< = `altKey && (code==='IntlBackslash' && !shiftKey)` (ISO) o `(code==='Comma' && shiftKey)` (ANSI, < = ⇧,). Además `window.__viDebug = true` en consola muestra cada keydown en un overlay para diagnosticar con teclado físico real.
+- **Motivo:** el usuario (Chrome en iMac) reportaba que el botón funcionaba pero los atajos no; con el botón no hay teclado de por medio. La causa probable: e.key compuesto + posible JS cacheado + foco en DevTools.
+- **Consecuencia:** v0.10.3. Tests: 71.
+
 ## 2026-12-15 — Listener de atajos en window+capture; verificado en navegador real (v0.10.2)
 - **Decisión:** el `keydown` de los atajos (⌥E, ⌥<, Esc) pasa de `document` a **`window` con `capture: true`**, para que llegue aunque otro script de la página haga `stopPropagation` en un nodo intermedio.
 - **Motivo:** al depurar "el atajo no funciona" en el Mac del usuario, las causas reales fueron otras (paquete no instalado en el proyecto → `devtools: command not found`; faltaba la inyección en `baseof.html`; posible caché del JS servido), pero el listener en window+capture es estrictamente más robusto y se verificado en Chromium real: ⌥< togglea inspección/panel y reabre el panel sobre el último elemento (`lastTarget` + `isConnected`).

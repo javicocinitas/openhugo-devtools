@@ -928,9 +928,10 @@ test('el cliente ya no tiene botón Fijar id (el dv se fija solo al guardar) y t
   const text = await res.text();
   assert.ok(!text.includes('vi-assign-id'), 'sin botón Fijar id en el panel');
   assert.ok(text.includes('assignedDv'), 'el guardado lee assignedDv del puente');
-  assert.ok(text.includes('IntlBackslash'), 'atajo ⌥< por e.code (teclado ISO)');
-  assert.ok(text.includes("e.key === '«'"), '⌥< también por e.key compuesto («) en Mac');
-  assert.ok(text.includes("e.code === 'KeyE'"), '⌥E también por e.code en Mac (⌥E da e.key ´)');
+  assert.ok(text.includes('IntlBackslash'), 'atajo ⌥< por e.code (teclado ISO, sin shift)');
+  assert.ok(text.includes("e.code === 'Comma' && e.shiftKey"), '⌥< en teclado ANSI (⇧, = <) por code Comma+shift');
+  assert.ok(text.includes("e.code === 'KeyE'"), '⌥E por e.code físico (en Mac ⌥E da e.key compuesto ´)');
+  assert.ok(text.includes('__viDebug'), 'overlay de depuración de teclas (window.__viDebug)');
   assert.ok(text.includes('togglePanel'), 'togglePanel abrir/cerrar panel');
   assert.ok(text.includes('lastTarget'), 'reabre sobre el último elemento (isConnected)');
   assert.ok(text.includes('[data-dv='), 'shortLabel muestra data-dv');

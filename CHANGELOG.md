@@ -2,6 +2,12 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.10.3] - 2026-12-15
+
+### Corregido
+- **Detección de ⌥</⌥E sólo por `e.code` físico**, sin usar `e.key` con Option pulsado: en Mac `e.key` llega como carácter compuesto según el layout (⌥< ISO → «, ⌥⇧, ANSI → ≤, ⌥E → ´) y antes podía no coincidir. Ahora: ⌥E = `code 'KeyE'`; ⌥< = `code 'IntlBackslash'` (ISO, sin shift) o `code 'Comma' + shiftKey` (ANSI, donde < es ⇧,).
+- Nuevo **overlay de depuración**: en consola `window.__viDebug = true` y cada `keydown` se muestra arriba a la izquierda (key · code · modificadores) 1.2s — para ver en el navegador real qué llega con el teclado físico.
+
 ## [0.10.2] - 2026-12-15
 
 ### Corregido
