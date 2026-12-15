@@ -255,29 +255,50 @@ function serializeText(data, invAliases, allowVars, localVars, ctx) {
 /** Items (texto/elemento) tras `>`: PLANO, una línea (el usuario prefiere sin indent). */
 function serializeSequence(items, opts, depth) {
   const d = depth || 0;
-  const nl = () => '';
+  // Vista indentada: 2 espacios por nivel, TODOS los items en línea nueva
+  // (el primero sin operador, pegado al '>' del padre tras aplastar; los
+  // hermanos con '+'), así los elementos del mismo nivel quedan en la misma
+  // columna. Al aplicar, el preprocesador aplasta los saltos.
+  const nl = '\n' + '  '.repeat(d);
+  const visible = items.filter(it => it.el || (it.text && it.text.kind !== 'empty'));
   const pureEls = items.every(i => i.el);
   if (pureEls && !opts.withDv) {
-    const parts = items.map(i => '(' + serializeElement(i.el, opts, d) + ')');
+    const parts = items.map(i => serializeElement(i.el, opts, d));
     const out = [];
     let i = 0;
     while (i < parts.length) {
       let j = i;
       while (j + 1 < parts.length && parts[j + 1] === parts[i]) j++;
       const count = j - i + 1;
-      out.push(count > 1 ? parts[i] + '*' + count : parts[i]);
+      const isLast = j === parts.length - 1;
+      // En Emmet el "+" se engancha al último tag creado. Paréntesis sólo en
+      // el hermano que tiene descendencia (">" en su serialización) y NO es
+      // el último del grupo (o se repite con *N): si no, el "+" siguiente se
+      // colaría dentro de él (`section>div>c+p` mete el p dentro del div).
+      // Resto de hermanos van sueltos: `div>h2+p` ya es h2 y p dentro del div.
+      const needsPar = parts[i].includes('>') && (count > 1 || !isLast);
+      const part = needsPar ? '(' + parts[i] + ')' : parts[i];
+      out.push(count > 1 ? part + '*' + count : part);
       i = j + 1;
     }
-    return nl() + out.join(nl() + '+');
+    return nl + out.join(nl + '+');
   }
+  // mixto texto/elemento: paréntesis en los elementos salvo en el último item
+  // visible (un "=" o "+" después se engancharía dentro si no); el texto va
+  // pegado con '=' al elemento anterior
   let body = '';
   let needPlus = false;
+  let vi = -1;
+  const lastVi = visible.length - 1;
   for (const it of items) {
     if (it.el) {
-      body += (needPlus ? nl() + '+' : nl()) + '(' + serializeElement(it.el, opts, d) + ')';
+      vi++;
+      const open = vi < lastVi ? '(' : '';
+      const close = vi < lastVi ? ')' : '';
+      body += (needPlus ? nl + '+' : nl) + open + serializeElement(it.el, opts, d) + close;
       needPlus = true;
     } else if (it.text && it.text.kind !== 'empty') {
-      body += nl() + '=' + (it.text.kind === 'var' ? it.text.name : it.text.value);
+      body += '=' + (it.text.kind === 'var' ? it.text.name : it.text.value);
     }
   }
   return body;

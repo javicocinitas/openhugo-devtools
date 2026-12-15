@@ -167,7 +167,7 @@ test('serializeRoot: vista limpia sin llaves ni $, con =var y =expr', () => {
   assert.ok(!ser.abbreviation.includes('.container-max'), 'sin clases por defecto');
   assert.ok(ser.abbreviation.includes('h1#hero=titulo'), 'variable del .md como =titulo');
   assert.ok(ser.abbreviation.includes('p=hero.subtitulo | safeHTML'), 'plantilla local como =expr sin $');
-  assert.ok(ser.abbreviation.includes('(li)*3'), 'hermanos idénticos vacíos colapsados');
+  assert.ok(ser.abbreviation.includes('li*3'), 'hermanos idénticos colapsados sin paréntesis (li no tiene hijos)');
   assert.ok(ser.internalAbbreviation.includes('data-dv=3'));
   // con clases
   const ser2 = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES, { showClasses: true, localVars: ['hero'] });
@@ -193,6 +193,30 @@ test('serializeRoot: alias inversos (.Title → =title) y rangeCheck (dentro de 
   assert.ok(ser.abbreviation.includes('=.Params.texto') || ser.abbreviation.includes('=.Params.texto'), 'dentro de range: texto como =.Params.texto');
 });
 
+test('serializeRoot: paréntesis sólo donde Emmet los exige (hermano con hijos y no último)', () => {
+  const { expandEmmet } = require('../src/emmet.js');
+  const expandeIgual = (a, b) => {
+    const pa = preprocessAbbreviation(a, []);
+    const pb = preprocessAbbreviation(b, []);
+    const ha = postprocessHtml(expandEmmet(pa.abbr), DEFAULT_VAR_ALIASES, pa.tpls, []);
+    const hb = postprocessHtml(expandEmmet(pb.abbr), DEFAULT_VAR_ALIASES, pb.tpls, []);
+    assert.strictEqual(ha, hb, `mismo HTML: ${a} ≡ ${b}`);
+    return ha;
+  };
+  // p dentro del div (hermano de h2): ningún hermano intermedio tiene hijos → cero paréntesis,
+  // round-trip perfecto: lo que se escribe es lo que se vuelve a leer
+  const $1 = load('<section data-dv="1"><div data-dv="2"><h2 data-dv="3">{{ .Params.tit_porque }}</h2><p data-dv="4">{{ .Params.eligelo }}</p></div></section>');
+  const s1 = serializeRoot($1('section').get(0), DEFAULT_VAR_ALIASES);
+  assert.strictEqual(s1.abbreviation, 'section>\n  div>\n    h2=tit_porque\n    +p=eligelo');
+  expandeIgual(s1.abbreviation, 'section>(div>(h2=tit_porque)+(p=eligelo))');
+  // p hermano del div (hijo de section): el div tiene hijos y no es último → paréntesis sólo ahí
+  const $2 = load('<section data-dv="1"><div data-dv="2"><h2 data-dv="3">{{ .Params.tit_porque }}</h2></div><p data-dv="4">{{ .Params.eligelo }}</p></section>');
+  const s2 = serializeRoot($2('section').get(0), DEFAULT_VAR_ALIASES);
+  assert.strictEqual(s2.abbreviation, 'section>\n  (div>\n    h2=tit_porque)\n  +p=eligelo');
+  const h = expandeIgual(s2.abbreviation, 'section>(div>(h2=tit_porque))+(p=eligelo)');
+  assert.ok(h.includes('{{ .Params.tit_porque }}') && h.includes('{{ .Params.eligelo }}'));
+});
+
 test('findSectionRoot: sube a <section> aunque el elemento tenga data-dv; fallback al ancestro con dv', () => {
   const $ = load('<section data-dv="3"><div data-dv="9"><h1 data-dv="1">x</h1></div></section>');
   assert.strictEqual(findSectionRoot($('h1').get(0)).tagName, 'section');
@@ -202,7 +226,20 @@ test('findSectionRoot: sube a <section> aunque el elemento tenga data-dv; fallba
   assert.strictEqual(findSectionRoot($3('span').get(0)).tagName, 'span');
 });
 
-test('vista plana (sin indent) y round-trip; los saltos que pegue el usuario se aplastan igual', () => {
+test('vista indentada por nivel (2 espacios): todos los hijos en línea nueva, mismo nivel = misma columna', () => {
+  const html = '<section data-dv="1"><img src="/x.webp" alt=""><div data-dv="2"><p data-dv="3">{{ .Params.herramientas }}</p><h1 data-dv="4">{{ .Params.construimos }}</h1><p data-dv="5">{{ .Params.descripcion }}</p></div></section>';
+  const $ = load(html);
+  const ser = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES);
+  assert.strictEqual(ser.abbreviation,
+    'section>\n' +
+    '  img[src"/x.webp" alt""]\n' +
+    '  +div>\n' +
+    '    p=herramientas\n' +
+    '    +h1=construimos\n' +
+    '    +p=descripcion');
+});
+
+test('los saltos de la vista indentada (o los que pegue el usuario) se aplastan al aplicar; round-trip', () => {
   const { expandEmmet } = require('../src/bridge.js');
   const plano = 'section>(div=hero.e)+(h1=titulo>(br)+(span=hero.d))+(p=sub)';
   const conSaltos = 'section>\n  (div=hero.e)\n  +(h1=titulo>(br)+(span=hero.d))\n  +(p=sub)';

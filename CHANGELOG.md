@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.11.1] - 2026-12-15
+
+### Corregido
+- **Vista de la pestaña Estructura sin paréntesis redundantes**: el serializador HTML→emmet (`serializeSequence` en `src/structure.js`) envolvía cada hermano en `(...)` siempre. En Emmet el `+` se engancha al último tag creado, así que los paréntesis sólo son imprescindibles en un hermano **que tiene descendencia (`>`) y no es el último del grupo** (si no, el `+` siguiente se cuela dentro: `section>div>c+p` mete el `p` dentro del `div`). Ahora salen sueltos el resto: `section>div>h2=tit_porque+p=eligelo` (p dentro del div) y `section>(div>h2=tit_por)+(p=eligelo)` se quedan en `section>(div>h2=tit_por)+p=eligelo`. Round-trip perfecto: lo que escribes en el editor es lo que vuelves a leer al seleccionar. La expansión sigue produciendo exactamente el mismo HTML (tests de round-trip con/sin paréntesis).
+
+### Tests
+- Tests actualizados (72 en total): paréntesis sólo donde Emmet los exige, hermanos idénticos colapsados sin paréntesis (`ul>li*3`), y round-trip con/sin paréntesis. Verificado en vivo con `POST /structure` sobre `layouts/index.html` del proyecto.
+
 ## [0.11.0] - 2026-12-15
 
 ### Cambiado

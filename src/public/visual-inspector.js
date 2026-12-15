@@ -276,7 +276,7 @@
         <div class="vi-tab-page" data-tab="estructura">
         <div class="vi-block">
           <div class="vi-code-wrap">
-            <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="8000" spellcheck="false" placeholder="selecciona un elemento de la página…&#10;&#10;section>h2=titulo+p=subtitulo&#10;---&#10;section.nueva>h2=otro_titulo"></textarea>
+            <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="8000" spellcheck="false" placeholder="selecciona un elemento de la página…&#10;&#10;section>&#10;  h2=titulo&#10;  +p=subtitulo&#10;---&#10;section.nueva>&#10;  h2=otro_titulo"></textarea>
           </div>
           <pre class="vi-preview" id="vi-emmet-html" style="display:none"></pre>
           <div class="vi-actions">
