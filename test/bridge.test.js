@@ -929,8 +929,19 @@ test('el cliente ya no tiene botón Fijar id (el dv se fija solo al guardar) y t
   assert.ok(!text.includes('vi-assign-id'), 'sin botón Fijar id en el panel');
   assert.ok(text.includes('assignedDv'), 'el guardado lee assignedDv del puente');
   assert.ok(text.includes('IntlBackslash'), 'atajo ⌥< por e.code (teclado ISO)');
+  assert.ok(text.includes("e.key === '«'"), '⌥< también por e.key compuesto («) en Mac');
+  assert.ok(text.includes("e.code === 'KeyE'"), '⌥E también por e.code en Mac (⌥E da e.key ´)');
   assert.ok(text.includes('togglePanel'), 'togglePanel abrir/cerrar panel');
   assert.ok(text.includes('lastTarget'), 'reabre sobre el último elemento (isConnected)');
   assert.ok(text.includes('[data-dv='), 'shortLabel muestra data-dv');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('GET /visual-inspector.js manda Cache-Control: no-store (el navegador no cachea el JS viejo)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(res.headers.get('cache-control'), 'no-store');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });

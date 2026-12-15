@@ -912,16 +912,20 @@
     /* ------------------------------------------------------------------ */
 
     document.addEventListener('keydown', (e) => {
-      if (e.altKey && e.key.toLowerCase() === 'e') {
+      // En Mac con Option (⌥) pulsado, e.key llega como el carácter compuesto (⌥E → ´, ⌥< → «),
+      // así que además de e.key se comprueba e.code (físico, estable en cualquier layout).
+      if (e.altKey && (e.code === 'IntlBackslash' || e.code === 'KeyE' || e.key === '<' || e.key === '«')) {
+        console.log('[visual-inspector] atajo?', JSON.stringify({ key: e.key, code: e.code, alt: e.altKey, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey }));
+      }
+      if (e.altKey && (e.key.toLowerCase() === 'e' || e.code === 'KeyE')) {
         e.preventDefault();
         if (inspectorEnabled) disableInspector();
         else enableInspector();
       }
       // ⌥< (Option + < en Mac, dos teclas de la mano izquierda): abrir/cerrar el panel.
-      // En teclado ISO la tecla < tiene e.code 'IntlBackslash'; con Option pulsado
-      // e.key llega como «, por eso se comprueba e.code además de e.key.
-      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey &&
-          (e.code === 'IntlBackslash' || e.key === '<')) {
+      // ISO: e.code 'IntlBackslash' (con ⌥, e.key es «). ANSI: < es ⇧, → e.code 'Comma' y e.key '<'.
+      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key !== '>' &&
+          (e.code === 'IntlBackslash' || e.key === '<' || e.key === '«')) {
         e.preventDefault();
         togglePanel();
       }

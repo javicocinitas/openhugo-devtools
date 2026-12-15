@@ -2,6 +2,15 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.10.1] - 2026-12-15
+
+### Corregido
+- **El atajo ⌥< no se detectaba en Mac**: con Option pulsado, `e.key` de `<` llega como « y en teclado ANSI `<` es ⇧, (llega con `shiftKey`, que se excluía). Ahora se detecta por `e.code` físico (`IntlBackslash` en ISO) y por `e.key` `<`/`«`, sin exigir `!shiftKey` (sólo se excluye `e.key === '>'`). ⌥E también se detecta por `e.code === 'KeyE'` (en Mac ⌥E da `e.key` = ´). Al pulsar ⌥E/⌥< se loguea el evento en consola para depurar.
+- `GET /visual-inspector.js` manda ahora **`Cache-Control: no-store`**: antes el navegador podía servir de caché el JS viejo (sin los atajos nuevos). Tras actualizar el paquete, un hard reload (⇧⌘R) garantiza cargar el JS nuevo.
+
+### Tests
+- 1 nuevo (71 en total): header `no-store` en `/visual-inspector.js`; el test del cliente cubre ahora `IntlBackslash`, `e.key === '«'` y `e.code === 'KeyE'`.
+
 ## [0.10.0] - 2026-12-15
 
 ### Añadido

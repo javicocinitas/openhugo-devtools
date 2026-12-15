@@ -1500,7 +1500,8 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetV
         res.writeHead(200, {
           'Content-Type': 'text/javascript; charset=utf-8',
           'Access-Control-Allow-Origin': '*',
-          'Content-Length': content.length
+          'Content-Length': content.length,
+          'Cache-Control': 'no-store' // sin esto el navegador puede cachear el JS viejo y los atajos nuevos no llegan
         });
         res.end(req.method === 'HEAD' ? undefined : content);
       } catch (err) {
