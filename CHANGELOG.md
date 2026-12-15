@@ -2,6 +2,17 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.11.0] - 2026-12-15
+
+### Cambiado
+- **Panel rediseñado: 360×500 con tema oscuro.** Ancho fijo 360px, alto 500px (`max-height: calc(100vh - 32px)` para no salirse de la ventana), paleta oscura integral (panel `#0f172a`, texto `#e2e8f0`, clases por categoría en tonos claros, `color-scheme: dark` para scrollbars/controles nativos). Las áreas de edición (clases y emmet) crecen con el alto del panel.
+- **Cabecera limpia con botones de texto:** solo la referencia del elemento (`tag#id`, **sin** `[data-dv=N]` — el dv sigue en el payload del puente y en el JSON de Copiar ref, pero ya no se muestra en la UI ni en el tooltip de hover) seguida de tres botones con texto, en este orden: **Ref** (copia el JSON de referencia para una IA), **MD** (abre el editor del `.md` de la página actual en `/content?path=…`) y **...** (dropdown "info" con el layout destino `layouts/index.html` y el `.md` asociado). Van a continuación de la ref, con hueco a la derecha para la × de cerrar. Fuera el texto del layout de la cabecera.
+- **Fuera la pestaña Textos:** el panel queda en dos pestañas (Estilo / Estructura); el editor de `content/` se abre con el botón ✎ de la cabecera.
+- **Cajas de código transparentes:** las cajas de edición (clases en Estilo y emmet en Estructura) van transparentes — mismo fondo que el panel, sin borde; solo conservan un padding superior de 8px para despegarse del selector de la cabecera (el foco se ve por el caret). El padding horizontal del panel sube ×1.5 (16 → 24px).
+
+### Tests
+- Tests del cliente actualizados (2 pestañas, ids nuevos de cabecera `vi-open-md`/`vi-info`/`vi-info-menu`, 360×600 oscuro, `shortLabel` sin data-dv): 71 en total, todos en verde.
+
 ## [0.10.6] - 2026-12-15
 
 ### Eliminado

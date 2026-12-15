@@ -28,7 +28,7 @@ Navegador ──clic en elemento──▶ visual-inspector.js (Shadow DOM)
                               layouts/**/*.html  ──▶ hugo server rebuild + LiveReload
 ```
 
-1. **Cliente** (`src/public/visual-inspector.js`): se inyecta solo en dev, encapsulado en Shadow DOM. Botón flotante (círculo 24 px; verde = modo inspección). Panel con archivo fuente, jerarquía, editor de clases con resaltado por color y previsualización en vivo.
+1. **Cliente** (`src/public/visual-inspector.js`): se inyecta solo en dev, encapsulado en Shadow DOM. Botón flotante (círculo 24 px; verde = modo inspección). Panel oscuro de 360×600 con cabecera de acciones (✎ editor .md, ⧉ copiar ref, ⋯ info), editor de clases con resaltado por color y previsualización en vivo.
 2. **Puente** (`src/bridge.js`): `POST /save` localiza el elemento con cheerio + `sourceCodeLocationInfo` y reemplaza **solo el atributo `class`** en el texto original (splice por offsets). `body`/`html` se tratan por regex. Bloquea path traversal y verifica que `{{ }}` no cambie.
 3. **Inyección en Hugo**: en `baseof.html`, dentro de `{{ if hugo.IsServer }}`:
 
@@ -67,13 +67,16 @@ Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, ce
 
 Atajos de teclado: **`Alt+E`** (⌥E en Mac) **activa/desactiva el modo inspección**, igual que el botón flotante · **`Esc`** cierra el panel si está abierto. Ojo: mientras la consola de DevTools tenga el foco, los atajos van a la consola y no llegan a la página — haz clic en la página antes de pulsarlos.
 
-## Panel: tres pestañas
+## Panel: 360×600 con tema oscuro, dos pestañas y cabecera de acciones
 
-- **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo blanco, sin borde, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
+- **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo editor oscuro, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
 - **Estructura**: mapa Emmet de la sección del elemento seleccionado + editor (ver abajo).
-- **✎ Textos**: abre el editor de `content/` con el `.md` de la página actual.
 
-Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section[data-dv=3]`, `h1#hero[data-dv=1]`) y un botón pequeño sin icono: **Copiar ref**, que copia un JSON con `{ url, filePath, dv, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
+Cabecera fija: referencia corta del elemento (`section`, `h1#hero` — sin `data-dv`, que es identidad interna: viaja en el payload y en el JSON de Copiar ref pero no en la UI) y tres botones pequeños:
+
+- **✎** — abre el editor de `content/` con el `.md` de la página actual (`http://localhost:3000/content?path=…`).
+- **⧉ Copiar ref** — copia un JSON con `{ url, filePath, dv, selector, index, matchCount, contentFile, outerHTML }`; pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
+- **⋯ info** — dropdown con el archivo layout destino (`layouts/index.html`) y el `.md` asociado a la página.
 
 ## Identificación de elementos: `data-dv="N"`
 

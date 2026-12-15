@@ -522,7 +522,7 @@ test('save localiza el elemento aunque el selector cruce archivos (main en baseo
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref', async () => {
+test('GET /visual-inspector.js sirve el panel v0.11: 2 pestañas, cabecera ✎ MD / ⧉ / ⋯ info, 360x600 oscuro, ref sin data-dv', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
   const res = await fetch(base + '/visual-inspector.js');
@@ -530,9 +530,17 @@ test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref'
   const text = await res.text();
   assert.ok(text.includes('vi-tab'), 'contiene .vi-tab');
   assert.ok(text.includes('vi-copy-ref'), 'contiene botón copiar ref');
-  assert.ok(text.includes('>Copiar ref<'), 'botón sin icono');
+  assert.ok(text.includes('vi-open-md'), 'botón ✎ editor .md en la cabecera');
+  assert.ok(text.includes('vi-info-menu'), 'dropdown ⋯ info en la cabecera');
+  assert.ok(text.includes('id="vi-info-file"') && text.includes('id="vi-info-md"'), 'filas layout y .md en el dropdown');
   assert.ok(!text.includes('vi-count'), 'sin aviso de cambio múltiple (falso positivo)');
-  assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="estructura"') && text.includes('data-tab="textos"'), 'las tres pestañas');
+  assert.ok(!text.includes('data-tab="textos"'), 'fuera la pestaña Textos (v0.11.0)');
+  assert.ok(!text.includes('id="vi-file"'), 'fuera el layout de la cabecera (ahora va en el dropdown)');
+  assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="estructura"'), 'las dos pestañas');
+  assert.ok(text.includes('width: 360px') && text.includes('height: 500px'), 'panel 360x500');
+  assert.ok(text.includes('>Ref<') && text.includes('>MD<') && text.includes('>...<'), 'botones de cabecera con texto: Ref, MD, ...');
+  assert.ok(text.includes('background: #0f172a'), 'paleta oscura');
+  assert.ok(!text.includes("label += '[data-dv='"), 'shortLabel ya no muestra el data-dv en la ref');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
@@ -931,7 +939,7 @@ test('el cliente ya no tiene botón Fijar id (el dv se fija solo al guardar) y t
   assert.ok(text.includes("e.code === 'KeyE'"), '⌥E (Alt+E) por e.code físico — en Mac con ⌥, e.key llega compuesto (´)');
   assert.ok(!text.includes('togglePanel') && !text.includes('IntlBackslash') && !text.includes('KeyD'),
     'sin atajo de abrir/cerrar panel (⌥</⌃⇧D fuera en v0.10.6: el usuario no le veía utilidad)');
-  assert.ok(text.includes('[data-dv='), 'shortLabel muestra data-dv');
+  assert.ok(!text.includes("label += '[data-dv='"), 'v0.11.0: shortLabel ya NO muestra el data-dv en la ref (sigue en el payload y en Copiar ref)');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 

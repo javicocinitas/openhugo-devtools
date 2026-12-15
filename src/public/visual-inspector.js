@@ -75,14 +75,12 @@
     return 0;
   }
 
-  // Etiqueta corta del elemento SOLO (sin padres): tag#id[data-dv=N]
-  // La identidad es data-dv (estable ante borrados/inserciones); la primera
-  // clase ya NO se usa como identificador porque cambia con la maquetación.
+  // Etiqueta corta del elemento SOLO (sin padres): tag#id
+  // El data-dv sigue siendo la identidad interna (viaja en el payload del puente
+  // y en el JSON de Copiar ref), pero no se muestra en la UI: tag#id basta.
   function shortLabel(el) {
     let label = el.tagName.toLowerCase();
     if (el.id) label += '#' + el.id;
-    const dv = el.getAttribute('data-dv');
-    if (dv) label += '[data-dv=' + dv + ']';
     return label;
   }
 
@@ -146,55 +144,57 @@
 
     const style = document.createElement('style');
     style.textContent = `
-      :host { font-family: system-ui, sans-serif; font-size: 13px; color: #0f172a; }
+      :host { font-family: system-ui, sans-serif; font-size: 13px; color: #e2e8f0; color-scheme: dark; }
       #${PANEL_ID} {
         position: fixed; right: 24px; top: 50%; transform: translateY(-50%);
-        width: 340px; max-height: 80vh;
-        background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;
-        box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1);
+        width: 360px; height: 500px; max-height: calc(100vh - 32px);
+        background: #0f172a; border: 1px solid #1e293b; border-radius: 12px;
+        box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.55);
         z-index: 2147483647; display: none; flex-direction: column; overflow: hidden;
         animation: vi-fadeIn 0.18s ease-out;
       }
       @keyframes vi-fadeIn { from { opacity: 0; } to { opacity: 1; } }
       .vi-close { position: absolute; top: 8px; right: 10px; background: none; border: none; cursor: pointer; font-size: 18px; color: #94a3b8; line-height: 1; padding: 2px 6px; border-radius: 6px; z-index: 2; }
-      .vi-close:hover { background: #e2e8f0; color: #0f172a; }
-      .vi-body { padding: 18px 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
-      .vi-plain { font-family: ui-monospace, monospace; font-size: 12px; color: #64748b; word-break: break-all; line-height: 1.5; }
-      .vi-plain strong { color: #334155; font-weight: 600; }
-      .vi-code-wrap { position: relative; border: none; border-radius: 8px; background: #ffffff; }
+      .vi-close:hover { background: #1e293b; color: #e2e8f0; }
+      .vi-body { padding: 18px 24px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+      .vi-plain { font-family: ui-monospace, monospace; font-size: 12px; color: #94a3b8; word-break: break-all; line-height: 1.5; }
+      .vi-plain strong { color: #e2e8f0; font-weight: 600; }
+      /* Caja de código transparente: mismo fondo que el panel, sin borde ni padding */
+      .vi-code-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
       .vi-highlight, .vi-textarea {
-        width: 100%; min-height: 110px; margin: 0; padding: 0;
+        width: 100%; min-height: 150px; margin: 0; padding: 8px 0 0; /* aire bajo el selector de la cabecera */
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 14px; font-weight: 600; line-height: 1.5;
         white-space: pre-wrap; word-break: break-all;
         box-sizing: border-box; border: none; outline: none;
+        flex: 1;
       }
-      .vi-highlight { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: #334155; }
-      .vi-textarea { position: relative; background: transparent; color: transparent; caret-color: #0f172a; resize: vertical; }
-      /* Colores por categoría de clase */
-      .cls-variant { color: #9333ea; font-weight: 600; }              /* md:, hover:, lg: */
-      .cls-layout  { color: #2563eb; }                                  /* flex, grid, hidden, block... */
-      .cls-space   { color: #059669; }                                  /* p-4, m-2, gap-6... */
-      .cls-size    { color: #0891b2; }                                  /* w-, h-, max-w-... */
-      .cls-typo    { color: #d97706; }                                  /* text-sm, font-bold... */
-      .cls-color   { color: #db2777; }                                  /* bg-, text color, border color... */
-      .cls-border  { color: #7c3aed; }                                  /* rounded-, border-, shadow-... */
-      .cls-other   { color: #475569; }                                  /* resto */
+      .vi-highlight { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: #cbd5e1; }
+      .vi-textarea { position: relative; background: transparent; color: transparent; caret-color: #e2e8f0; resize: none; }
+      /* Colores por categoría de clase (paleta oscura) */
+      .cls-variant { color: #c084fc; font-weight: 600; }              /* md:, hover:, lg: */
+      .cls-layout  { color: #60a5fa; }                                  /* flex, grid, hidden, block... */
+      .cls-space   { color: #34d399; }                                  /* p-4, m-2, gap-6... */
+      .cls-size    { color: #22d3ee; }                                  /* w-, h-, max-w-... */
+      .cls-typo    { color: #fbbf24; }                                  /* text-sm, font-bold... */
+      .cls-color   { color: #f472b6; }                                  /* bg-, text color, border color... */
+      .cls-border  { color: #a78bfa; }                                  /* rounded-, border-, shadow-... */
+      .cls-other   { color: #cbd5e1; }                                  /* resto */
       .vi-actions { display: flex; gap: 8px; margin-top: 4px; }
-      .vi-btn { flex: 1; padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff; color: #0f172a; font-weight: 600; font-size: 12px; cursor: pointer; }
+      .vi-btn { flex: 1; padding: 8px 12px; border: 1px solid #334155; border-radius: 8px; background: #1e293b; color: #e2e8f0; font-weight: 600; font-size: 12px; cursor: pointer; }
       .vi-btn.sm { flex: none; padding: 4px 8px; font-size: 11px; }
-      .vi-btn:hover { background: #f1f5f9; }
+      .vi-btn:hover { background: #334155; }
       .vi-btn.primary { background: #2563eb; color: #ffffff; border-color: #2563eb; }
       .vi-btn.primary:hover { background: #1d4ed8; }
       .vi-btn.success { background: #10b981; color: #ffffff; border-color: #10b981; }
       .vi-btn.success:hover { background: #059669; }
       .vi-toast {
         position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-        background: #0f172a; color: #ffffff; padding: 10px 16px; border-radius: 8px;
+        background: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 10px 16px; border-radius: 8px;
         font-size: 12px; z-index: 2147483648; opacity: 0; pointer-events: none; transition: opacity 0.2s;
       }
       .vi-toast.show { opacity: 1; }
-      .vi-toast.success { background: #10b981; }
+      .vi-toast.success { background: #10b981; color: #ffffff; border-color: #10b981; }
       #${FLOAT_BTN_ID} {
         position: fixed; right: 24px; bottom: 24px; width: 48px; height: 48px;
         background: #ef4444; border: 2px solid #dc2626; border-radius: 12px;
@@ -203,28 +203,38 @@
       }
       #${FLOAT_BTN_ID}:hover { background: #dc2626; transform: scale(1.05); }
       #${FLOAT_BTN_ID}.active { background: #2563eb; border-color: #1d4ed8; }
-      .vi-sep { border-top: 1px solid #e2e8f0; }
-      .vi-block { display: flex; flex-direction: column; gap: 8px; }
-      .vi-block-title { font-weight: 700; font-size: 11px; color: #334155; text-transform: uppercase; letter-spacing: 0.05em; }
-      /* Textarea de estructura: mismo look que la caja de estilo (blanco, sin borde, semibold) */
-      .vi-textarea-emmet { width: 100%; min-height: 220px; margin: 0; padding: 10px 12px; border: none; outline: none; border-radius: 8px; background: #ffffff; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; resize: vertical; box-sizing: border-box; }
-      .vi-textarea-emmet:focus { box-shadow: 0 0 0 3px rgb(37 99 235 / 0.12); }
-      .vi-classes-toggle { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #64748b; cursor: pointer; white-space: nowrap; padding: 0 2px; user-select: none; }
-      .vi-classes-toggle:hover { color: #334155; }
-      .vi-classes-toggle input { accent-color: #2563eb; margin: 0; }
-      .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #ffffff; color: #0f172a; box-sizing: border-box; }
-      .vi-preview { margin: 0; padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 170px; overflow-y: auto; color: #334155; }
+      .vi-sep { border-top: 1px solid #1e293b; }
+      .vi-block { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
+      .vi-block-title { font-weight: 700; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+      /* Textarea de estructura: transparente como la caja de estilo (sin caja) */
+      .vi-textarea-emmet { width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none; background: transparent; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; resize: none; box-sizing: border-box; flex: 1; }
+      .vi-classes-toggle { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #94a3b8; cursor: pointer; white-space: nowrap; padding: 0 2px; user-select: none; }
+      .vi-classes-toggle:hover { color: #e2e8f0; }
+      .vi-classes-toggle input { accent-color: #3b82f6; margin: 0; }
+      .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #334155; border-radius: 8px; font-size: 12px; background: #1e293b; color: #e2e8f0; box-sizing: border-box; }
+      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 170px; overflow-y: auto; color: #cbd5e1; }
       /* Pestañas del panel */
       .vi-head { display: flex; flex-direction: column; gap: 6px; }
-      .vi-ref-row { display: flex; align-items: center; gap: 8px; }
-      .vi-ref { font-family: ui-monospace, monospace; font-size: 12px; color: #334155; font-weight: 600; word-break: break-all; }
-      .vi-warn { display: none; font-size: 11px; color: #b45309; line-height: 1.4; }
-      .vi-tabs { display: flex; gap: 4px; border-bottom: 1px solid #e2e8f0; margin-top: 4px; }
-      .vi-tab { flex: 1; padding: 6px 10px; font-size: 12px; font-weight: 600; background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; color: #64748b; }
-      .vi-tab:hover { color: #334155; }
-      .vi-tab.active { color: #2563eb; border-bottom-color: #2563eb; }
+      .vi-ref-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 22px; /* hueco para la × de cerrar */ }
+      .vi-ref { flex: 0 1 auto; min-width: 0; font-family: ui-monospace, monospace; font-size: 12px; color: #f1f5f9; font-weight: 600; word-break: break-all; }
+      .vi-warn { display: none; font-size: 11px; color: #fbbf24; line-height: 1.4; }
+      .vi-tabs { display: flex; gap: 4px; border-bottom: 1px solid #1e293b; margin-top: 4px; }
+      .vi-tab { flex: 1; padding: 6px 10px; font-size: 12px; font-weight: 600; background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; color: #94a3b8; }
+      .vi-tab:hover { color: #e2e8f0; }
+      .vi-tab.active { color: #60a5fa; border-bottom-color: #60a5fa; }
       .vi-tab-page { display: none; flex-direction: column; gap: 12px; }
-      .vi-tab-page.show { display: flex; }
+      .vi-tab-page.show { display: flex; flex: 1; min-height: 0; }
+      /* Dropdown "⋯ info" de la cabecera */
+      .vi-info-wrap { position: relative; flex: none; }
+      .vi-info-menu {
+        display: none; position: absolute; top: calc(100% + 6px); right: 0; min-width: 250px;
+        background: #1e293b; border: 1px solid #334155; border-radius: 8px;
+        box-shadow: 0 10px 25px rgb(0 0 0 / 0.55); padding: 6px; z-index: 10;
+      }
+      .vi-info-menu.open { display: block; }
+      .vi-info-row { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 6px; }
+      .vi-info-row .k { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; }
+      .vi-info-row .v { font-family: ui-monospace, monospace; font-size: 12px; color: #e2e8f0; word-break: break-all; line-height: 1.4; }
     `;
     shadow.appendChild(style);
 
@@ -234,17 +244,23 @@
       <button class="vi-close" id="vi-close">×</button>
       <div class="vi-body">
         <div class="vi-head">
-          <div class="vi-plain" id="vi-file">layouts/_default/single.html</div>
           <div class="vi-ref-row">
             <div class="vi-ref" id="vi-ref">—</div>
-            <button class="vi-btn sm" id="vi-copy-ref" title="Copiar referencia (archivo+dv+selector+index+inRange) para una IA">Copiar ref</button>
+            <button class="vi-btn sm" id="vi-copy-ref" title="Copiar referencia (archivo+dv+selector+index+inRange) como JSON para una IA">Ref</button>
+            <button class="vi-btn sm" id="vi-open-md" title="Abrir el editor del .md de esta página (content/)">MD</button>
+            <div class="vi-info-wrap">
+              <button class="vi-btn sm" id="vi-info" title="Info: layout y .md de esta página">...</button>
+              <div class="vi-info-menu" id="vi-info-menu">
+                <div class="vi-info-row"><span class="k">layout</span><span class="v" id="vi-info-file">—</span></div>
+                <div class="vi-info-row"><span class="k">contenido (.md)</span><span class="v" id="vi-info-md">—</span></div>
+              </div>
+            </div>
           </div>
           <div class="vi-warn" id="vi-inrange"></div>
         </div>
         <div class="vi-tabs">
           <button class="vi-tab active" data-tab="estilo">Estilo</button>
           <button class="vi-tab" data-tab="estructura">Estructura</button>
-          <button class="vi-tab" data-tab="textos">Textos</button>
         </div>
         <div class="vi-tab-page show" data-tab="estilo">
           <div class="vi-code-wrap">
@@ -270,15 +286,6 @@
           </div>
         </div>
         </div>
-        <div class="vi-tab-page" data-tab="textos">
-        <div class="vi-block">
-          <div class="vi-block-title">✎ Textos (content/)</div>
-          <div class="vi-plain" id="vi-md-file">—</div>
-          <div class="vi-actions">
-            <button class="vi-btn primary" id="vi-open-content">Abrir editor de .md</button>
-          </div>
-        </div>
-        </div>
       </div>
       <div class="vi-toast" id="vi-toast">Guardado en disco</div>
     `;
@@ -287,7 +294,10 @@
     const $ = (sel) => shadow.querySelector(sel);
 
     const panelEl = $('#' + PANEL_ID);
-    const fileEl = $('#vi-file');
+    const infoFileEl = $('#vi-info-file');
+    const infoMdEl = $('#vi-info-md');
+    const btnInfo = $('#vi-info');
+    const infoMenu = $('#vi-info-menu');
     const textarea = $('#vi-classes');
     const highlightEl = $('#vi-highlight');
     const btnUndo = $('#vi-undo');
@@ -305,8 +315,7 @@
     const btnEmmetApply = $('#vi-emmet-apply');
     const emmetClassesChk = $('#vi-emmet-classes');
     const emmetClassesLabel = $('#vi-emmet-classes-label');
-    const mdFileEl = $('#vi-md-file');
-    const btnOpenContent = $('#vi-open-content');
+    const btnOpenMd = $('#vi-open-md');
     let structRootDv = '';        // data-dv de la raíz de la sección cargada (interno, no se muestra)
     let structLoadedText = '';    // último emmet cargado del puente (para saber si hay edición pendiente)
     let emmetDirty = false;       // true si el textarea difiere de lo cargado (cambios sin aplicar)
@@ -368,7 +377,8 @@
     }
 
     console.log('[visual-inspector] Elementos del panel obtenidos:', {
-      panelEl: !!panelEl, fileEl: !!fileEl,
+      panelEl: !!panelEl, infoFileEl: !!infoFileEl, infoMenu: !!infoMenu,
+      btnInfo: !!btnInfo, btnOpenMd: !!btnOpenMd,
       textarea: !!textarea, btnClose: !!btnClose, btnSave: !!btnSave
     });
 
@@ -392,6 +402,7 @@
       currentDv = '';
       currentInRange = false;
       inrangeEl.style.display = 'none';
+      infoMenu.classList.remove('open');
       textarea.value = '';
       clearEmmetPreview();
       document.documentElement.style.pointerEvents = 'auto';
@@ -430,8 +441,9 @@
       currentInRange = false;
       inrangeEl.style.display = 'none';
 
-      fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
+      infoFileEl.textContent = currentFilePath;
       refEl.textContent = shortLabel(el);
+      infoMenu.classList.remove('open');
       clearEmmetPreview();
 
       // ¿El elemento vive dentro de {{ range }}/{{ if }}/{{ with }}? (plantilla compartida:
@@ -457,7 +469,7 @@
         })
         .catch(() => { /* el puente puede no estar; el resto del panel sigue funcionando */ });
       loadStructure(emmetClassesChk.checked); // pestaña Estructura: emmet de la sección del elemento
-      mdFileEl.textContent = guessContentFile();
+      infoMdEl.textContent = guessContentFile();
       textarea.value = originalClasses;
       syncHighlight();
       textarea.focus();
@@ -732,10 +744,29 @@
       loadStructure(emmetClassesChk.checked);
     });
 
-    /* Editor de content/: abre el .md asociado a la página actual en otra pestaña */
-    btnOpenContent.addEventListener('click', () => {
+    /* Editor de content/ (botón ✎ de la cabecera): abre el .md asociado a la
+       página actual en otra pestaña */
+    btnOpenMd.addEventListener('click', () => {
       window.open(BRIDGE_BASE + '/content?path=' + encodeURIComponent(guessContentFile()), '_blank');
     });
+
+    /* Dropdown "⋯ info": toggle al clicar el botón; se cierra al clicar en
+       cualquier otro sitio (dentro del shadow e.target es el nodo real; fuera
+       del host el evento llega a document con e.target re-targeteado al host) */
+    btnInfo.addEventListener('click', () => {
+      infoMenu.classList.toggle('open');
+    });
+    // Ojo: el panel hace stopPropagation (línea de arriba), así que el listener
+    // de cierre va en el propio panel (mismo nodo: stopPropagation no bloquea
+    // otros listeners del mismo nodo) para ver e.target real dentro del shadow.
+    panel.addEventListener('click', (e) => {
+      if (infoMenu.classList.contains('open') && e.target !== btnInfo && !infoMenu.contains(e.target)) {
+        infoMenu.classList.remove('open');
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (e.target !== host && infoMenu.classList.contains('open')) infoMenu.classList.remove('open');
+    }, true);
 
     /* ------------------------------------------------------------------ */
     /* Modo inspección                                                    */
@@ -781,8 +812,7 @@
       hoverOverlay.style.top = rect.top + 'px';
       hoverOverlay.style.width = rect.width + 'px';
       hoverOverlay.style.height = rect.height + 'px';
-      const dv = el.getAttribute('data-dv');
-      hoverTooltip.textContent = '<' + el.tagName.toLowerCase() + (dv ? ' data-dv="' + dv + '"' : '') + '>';
+      hoverTooltip.textContent = '<' + el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + '>';
       // tooltip siempre dentro del viewport (nunca provoca scroll)
       let tx = rect.left + 6;
       if (tx + 120 > window.innerWidth) tx = window.innerWidth - 126;
