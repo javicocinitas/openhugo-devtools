@@ -2,6 +2,11 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.10.6] - 2026-12-15
+
+### Eliminado
+- **Atajo de abrir/cerrar el panel (⌥< y alias ⌃⇧D)**: tras probarlo en el navegador real del usuario no le veía utilidad ("abre/cierra el panel, no sé en qué contexto sirve"). Fuera `togglePanel()`, `lastTarget`, el handler ⌥</⌃⇧D y el overlay de depuración `__viDebug`. Queda el flujo simple: **⌥E (Alt+E) o el botón = modo inspección; Esc = cerrar el panel** (al cerrar, si la inspección estaba activa se reanuda, como siempre).
+
 ## [0.10.5] - 2026-12-15
 
 ### Mejorado

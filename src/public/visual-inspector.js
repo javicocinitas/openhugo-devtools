@@ -3,8 +3,8 @@
  *
  * Se inyecta solo en {{ if hugo.IsServer }}.
  * Crea un botón flotante en el centro-derecha.
- * Alt+E (⌥E en Mac) o clic en el botón activa el modo inspección.
- * Alt+< (⌥< en Mac) o Ctrl+Shift+D abre/cierra el panel (lo reabre sobre el último elemento).
+ * Alt+E (⌥E en Mac) o clic en el botón activa/desactiva el modo inspección.
+ * Esc cierra el panel si está abierto.
  */
 
 (function () {
@@ -36,7 +36,6 @@
 
   let inspectorEnabled = false;
   let currentTarget = null;
-  let lastTarget = null; // último elemento seleccionado: ⌥< reabre el panel sobre él si sigue en el DOM
   let originalClasses = '';
   let currentFilePath = '';
   let currentSelector = '';
@@ -408,21 +407,6 @@
       dockButton();
     }
 
-    // ⌥< / ⌃⇧D: abrir/cerrar el panel. Si el último elemento seleccionado sigue
-    // en el DOM, el panel reaparece sobre él; si no, entra en modo inspección.
-    // Al CERRAR el panel con el atajo se entra en modo inspección (resaltado activo),
-    // para poder clicar otro elemento directamente.
-    function togglePanel() {
-      if (panelEl.style.display === 'flex') {
-        if (emmetDirty) showToast('Había cambios sin aplicar en la pestaña Estructura');
-        hidePanel();
-        if (!inspectorEnabled) enableInspector();
-        return;
-      }
-      if (lastTarget && lastTarget.isConnected) openInspector(lastTarget);
-      else enableInspector();
-    }
-
     // Con el panel abierto, el botón se oculta (no cumple función)
     function dockButton() {
       floatBtn.style.display = 'none';
@@ -438,7 +422,6 @@
 
     function openInspector(el) {
       currentTarget = el;
-      lastTarget = el; // ⌥< reabre el panel sobre este elemento mientras siga en el DOM
       originalClasses = el.getAttribute('class') || '';
       currentFilePath = detectCurrentFile(el);
       currentSelector = getStrictSelector(el);
@@ -874,7 +857,7 @@
 
     const floatBtn = document.createElement('div');
     floatBtn.id = FLOAT_BTN_ID;
-    floatBtn.title = 'Inspector (Alt+E) · Panel (Alt+< o Ctrl+Shift+D)';
+    floatBtn.title = 'Inspector (Alt+E)';
     // Círculo negro 24x24 con punto blanco concéntrico 18x18
     floatBtn.style.cssText = `
       position: fixed !important;
@@ -913,46 +896,16 @@
     /* Atajo Alt + E                                                      */
     /* ------------------------------------------------------------------ */
 
-    // Overlay de depuración opcional: en consola, window.__viDebug = true → cada keydown
-    // se muestra arriba a la izquierda 1.2s (key · code · modificadores). Para diagnosticar
-    // en el navegador real qué llega realmente con ⌥E / ⌥<.
-    let keyOverlay = null;
-    function showKeyOverlay(e) {
-      if (!keyOverlay) {
-        keyOverlay = document.createElement('div');
-        keyOverlay.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483648;background:#0f172a;color:#fff;font:12px ui-monospace,monospace;padding:6px 10px;border-radius:6px;pointer-events:none;white-space:pre;';
-        document.body.appendChild(keyOverlay);
-      }
-      keyOverlay.textContent = `key=${e.key} code=${e.code}\nalt=${e.altKey} shift=${e.shiftKey} ctrl=${e.ctrlKey} meta=${e.metaKey}`;
-      clearTimeout(keyOverlay._t);
-      keyOverlay._t = setTimeout(() => { keyOverlay.textContent = ''; }, 1200);
-    }
-
     // En window con capture: así el atajo llega aunque otro handler de la página
     // haga stopPropagation en un nodo intermedio.
     window.addEventListener('keydown', (e) => {
-      if (window.__viDebug) showKeyOverlay(e);
-      // En Mac con Option (⌥) pulsado, e.key llega como carácter compuesto según el layout
-      // (⌥< ISO → «, ⌥⇧, ANSI → ≤, ⌥E → ´), así que NO se usa e.key: sólo e.code físico.
-      // ⌥< : ISO → code 'IntlBackslash' sin shift · ANSI → code 'Comma' con shift (⇧, = <).
-      const isAltE = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyE';
-      const isAltLess = e.altKey && !e.metaKey && !e.ctrlKey &&
-        ((e.code === 'IntlBackslash' && !e.shiftKey) || (e.code === 'Comma' && e.shiftKey));
-      // Alias sin Option (por si el navegador/teclado se lían con ⌥): ⌃⇧D (Ctrl+Shift+D)
-      const isCtrlShiftD = e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyD';
-      if (isAltE || isAltLess || isCtrlShiftD ||
-          (e.altKey && (e.code === 'IntlBackslash' || e.code === 'Comma' || e.code === 'KeyE'))) {
-        console.log('[visual-inspector] atajo?', JSON.stringify({ key: e.key, code: e.code, alt: e.altKey, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey }));
-      }
-      if (isAltE) {
+      // ⌥E (Alt+E; en Mac Option+E) alterna el modo inspección, igual que el botón.
+      // Se detecta por e.code físico ('KeyE') porque con Option pulsado e.key llega
+      // como carácter compuesto (´) según el layout del teclado.
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyE') {
         e.preventDefault();
         if (inspectorEnabled) disableInspector();
         else enableInspector();
-      }
-      // Abrir/cerrar el panel: ⌥< (Option+<, mano izquierda en Mac) o ⌃⇧D (alias sin Option)
-      if (isAltLess || isCtrlShiftD) {
-        e.preventDefault();
-        togglePanel();
       }
       if (e.key === 'Escape') {
         if (panelEl.style.display === 'flex') hidePanel();

@@ -928,14 +928,9 @@ test('el cliente ya no tiene botón Fijar id (el dv se fija solo al guardar) y t
   const text = await res.text();
   assert.ok(!text.includes('vi-assign-id'), 'sin botón Fijar id en el panel');
   assert.ok(text.includes('assignedDv'), 'el guardado lee assignedDv del puente');
-  assert.ok(text.includes('IntlBackslash'), 'atajo ⌥< por e.code (teclado ISO, sin shift)');
-  assert.ok(text.includes("e.code === 'Comma' && e.shiftKey"), '⌥< en teclado ANSI (⇧, = <) por code Comma+shift');
-  assert.ok(text.includes("e.code === 'KeyE'"), '⌥E por e.code físico (en Mac ⌥E da e.key compuesto ´)');
-  assert.ok(text.includes("e.code === 'KeyD'"), 'alias ⌃⇧D (Ctrl+Shift+D) para el panel, sin Option');
-  assert.ok(text.includes('__viDebug'), 'overlay de depuración de teclas (window.__viDebug)');
-  assert.ok(text.includes('togglePanel'), 'togglePanel abrir/cerrar panel');
-  assert.ok(text.includes('if (!inspectorEnabled) enableInspector();'), 'al cerrar el panel con el atajo entra en modo inspección (resaltado)');
-  assert.ok(text.includes('lastTarget'), 'reabre sobre el último elemento (isConnected)');
+  assert.ok(text.includes("e.code === 'KeyE'"), '⌥E (Alt+E) por e.code físico — en Mac con ⌥, e.key llega compuesto (´)');
+  assert.ok(!text.includes('togglePanel') && !text.includes('IntlBackslash') && !text.includes('KeyD'),
+    'sin atajo de abrir/cerrar panel (⌥</⌃⇧D fuera en v0.10.6: el usuario no le veía utilidad)');
   assert.ok(text.includes('[data-dv='), 'shortLabel muestra data-dv');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });

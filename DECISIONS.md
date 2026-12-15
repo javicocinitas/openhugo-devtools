@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-15 — Fuera el atajo de abrir/cerrar panel (⌥</⌃⇧D); queda ⌥E/botón para el modo inspección (v0.10.6)
+- **Decisión:** se elimina el atajo de abrir/cerrar el panel (⌥<, su alias ⌃⇧D, `togglePanel`, `lastTarget` y el overlay `__viDebug`). El flujo definitivo es: **⌥E (Alt+E, detectado por `e.code === 'KeyE'` porque en Mac con ⌥ `e.key` llega como ´) o el botón flotante alternan el modo inspección; Esc cierra el panel** (y reanuda la inspección si estaba activa). El panel se abre solo al clicar un elemento con la inspección activa.
+- **Motivo:** tras depurar en el Chrome real del usuario (iMac), ⌥E le funciona bien para entrar/salir de la inspección; el atajo de panel le resultó confuso ("no sé en qué contexto me sirve"). Menos atajos = menos confusión. La lección de depuración quedó anotada: con la consola de DevTools enfocada los atajos no llegan a la página (hay que clicar la página), y con Option pulsado `e.key` es un carácter compuesto según el layout → siempre `e.code`.
+- **Consecuencia:** v0.10.6. Tests: 71.
+
 ## 2026-12-15 — Al cerrar el panel con el atajo se entra en modo inspección (v0.10.5)
 - **Decisión:** `togglePanel()`, al cerrar el panel, llama a `enableInspector()` si la inspección no estaba activa. Así el flujo con el atajo es: ⌥</⌃⇧D abre el panel (sobre el último elemento si existe) → ⌥</⌃⇧D lo cierra **y deja el modo inspección ON** (cursor cruz + resaltado hover) para clicar directamente otro elemento → ⌥</⌃⇧D vuelve a abrir el panel sobre él.
 - **Motivo:** el usuario, tras abrir el panel con ⌃⇧D, no veía el resaltado (la inspección quedaba pausada con el panel abierto y no se reanudaba al cerrar si nunca se había activado). Verificado en navegador real: hover resalta (overlay 937px) antes y después de cerrar el panel con el atajo.
