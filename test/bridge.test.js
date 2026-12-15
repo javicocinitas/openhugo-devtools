@@ -931,6 +931,7 @@ test('el cliente ya no tiene botón Fijar id (el dv se fija solo al guardar) y t
   assert.ok(text.includes('IntlBackslash'), 'atajo ⌥< por e.code (teclado ISO, sin shift)');
   assert.ok(text.includes("e.code === 'Comma' && e.shiftKey"), '⌥< en teclado ANSI (⇧, = <) por code Comma+shift');
   assert.ok(text.includes("e.code === 'KeyE'"), '⌥E por e.code físico (en Mac ⌥E da e.key compuesto ´)');
+  assert.ok(text.includes("e.code === 'KeyD'"), 'alias ⌃⇧D (Ctrl+Shift+D) para el panel, sin Option');
   assert.ok(text.includes('__viDebug'), 'overlay de depuración de teclas (window.__viDebug)');
   assert.ok(text.includes('togglePanel'), 'togglePanel abrir/cerrar panel');
   assert.ok(text.includes('lastTarget'), 'reabre sobre el último elemento (isConnected)');

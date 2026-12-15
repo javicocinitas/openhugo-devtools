@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.10.4] - 2026-12-15
+
+### Añadido
+- **Alias del panel sin Option: `Ctrl+Shift+D` (⌃⇧D)** — además de ⌥<, por si el navegador/teclado de Mac se lía con Option (⌃⇧D está libre en Chrome de macOS; dos teclas de la mano izquierda + D). Tooltip del botón actualizado.
+
+### Docs
+- README: atajos documentados (⌥E inspección · ⌥< o ⌃⇧D panel · Esc cerrar) y nota de depuración: con la consola de DevTools enfocada los atajos no llegan a la página (hay que hacer clic en la página); `window.__viDebug = true` muestra cada tecla en un overlay.
+
 ## [0.10.3] - 2026-12-15
 
 ### Corregido

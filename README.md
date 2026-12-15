@@ -65,7 +65,9 @@ npx devtools bridge
 
 Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para abrir el panel.
 
-Atajos de teclado: **`Alt+E`** (⌥E en Mac) activa/desactiva el modo inspección · **`Alt+<`** (⌥< en Mac, dos teclas de la mano izquierda) **abre/cierra el panel** — si el último elemento seleccionado sigue en la página, el panel reaparece sobre él; si no, entra en modo inspección · **`Esc`** cierra el panel.
+Atajos de teclado: **`Alt+E`** (⌥E en Mac) activa/desactiva el modo inspección · **`Alt+<`** (⌥< en Mac, dos teclas de la mano izquierda) o **`Ctrl+Shift+D`** (⌃⇧D, alias sin Option) **abren/cerran el panel** — si el último elemento seleccionado sigue en la página, el panel reaparece sobre él; si no, entra en modo inspección · **`Esc`** cierra el panel.
+
+> Ojo: mientras la consola de DevTools tenga el foco, los atajos van a la consola y **no llegan a la página** — haz clic en la página antes de pulsarlos. Para depurar qué llega con el teclado real: en consola `window.__viDebug = true` y cada `keydown` se muestra en un overlay arriba a la izquierda, además del log `[visual-inspector] atajo? …`.
 
 ## Panel: tres pestañas
 

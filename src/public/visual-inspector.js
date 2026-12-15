@@ -4,7 +4,7 @@
  * Se inyecta solo en {{ if hugo.IsServer }}.
  * Crea un botón flotante en el centro-derecha.
  * Alt+E (⌥E en Mac) o clic en el botón activa el modo inspección.
- * Alt+< (⌥< en Mac) abre/cierra el panel (lo reabre sobre el último elemento).
+ * Alt+< (⌥< en Mac) o Ctrl+Shift+D abre/cierra el panel (lo reabre sobre el último elemento).
  */
 
 (function () {
@@ -872,7 +872,7 @@
 
     const floatBtn = document.createElement('div');
     floatBtn.id = FLOAT_BTN_ID;
-    floatBtn.title = 'Inspector (Alt+E) · Panel (Alt+<)';
+    floatBtn.title = 'Inspector (Alt+E) · Panel (Alt+< o Ctrl+Shift+D)';
     // Círculo negro 24x24 con punto blanco concéntrico 18x18
     floatBtn.style.cssText = `
       position: fixed !important;
@@ -936,7 +936,10 @@
       const isAltE = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyE';
       const isAltLess = e.altKey && !e.metaKey && !e.ctrlKey &&
         ((e.code === 'IntlBackslash' && !e.shiftKey) || (e.code === 'Comma' && e.shiftKey));
-      if (e.altKey && (isAltE || isAltLess || e.code === 'IntlBackslash' || e.code === 'Comma' || e.code === 'KeyE')) {
+      // Alias sin Option (por si el navegador/teclado se lían con ⌥): ⌃⇧D (Ctrl+Shift+D)
+      const isCtrlShiftD = e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyD';
+      if (isAltE || isAltLess || isCtrlShiftD ||
+          (e.altKey && (e.code === 'IntlBackslash' || e.code === 'Comma' || e.code === 'KeyE'))) {
         console.log('[visual-inspector] atajo?', JSON.stringify({ key: e.key, code: e.code, alt: e.altKey, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey }));
       }
       if (isAltE) {
@@ -944,8 +947,8 @@
         if (inspectorEnabled) disableInspector();
         else enableInspector();
       }
-      // ⌥< (Option + < en Mac, dos teclas de la mano izquierda): abrir/cerrar el panel.
-      if (isAltLess) {
+      // Abrir/cerrar el panel: ⌥< (Option+<, mano izquierda en Mac) o ⌃⇧D (alias sin Option)
+      if (isAltLess || isCtrlShiftD) {
         e.preventDefault();
         togglePanel();
       }

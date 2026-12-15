@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-15 — Alias ⌃⇧D (Ctrl+Shift+D) para el panel, sin Option (v0.10.4)
+- **Decisión:** además de ⌥<, el panel también responde a **Ctrl+Shift+D** (`code 'KeyD'`, ctrl+shift, sin alt/meta). En Chrome de macOS ⌃⇧D no está asignado y no depende de Option (cuyos caracteres compuestos varían por layout y pueden no llegar como se espera).
+- **Motivo:** el usuario (Chrome en iMac) seguía sin ver el atajo; la causa principal resultó ser el **foco en la consola de DevTools** (las teclas se escribían ahí — se veía el carácter en la consola — y no llegaban a la página). El alias sin Option cubre además el caso de que ⌥< no llegue en su configuración. Regla para el usuario: clic en la página antes de pulsar; `window.__viDebug = true` para ver cada tecla en pantalla.
+- **Consecuencia:** v0.10.4. Tests: 71.
+
 ## 2026-12-15 — Atajos sólo por e.code físico + overlay de depuración __viDebug (v0.10.3)
 - **Decisión:** los atajos (⌥E, ⌥<) se detectan **únicamente por `e.code` + modificadores**, nunca por `e.key` cuando Option está pulsado: en macOS `e.key` con ⌥ es un carácter compuesto que depende del layout (ISO ⌥< → «; ANSI ⌥⇧, → ≤; ⌥E → ´ dead key), así que comparar `e.key === '<'` fallaba según teclado. Ahora: ⌥E = `altKey && code==='KeyE'`; ⌥< = `altKey && (code==='IntlBackslash' && !shiftKey)` (ISO) o `(code==='Comma' && shiftKey)` (ANSI, < = ⇧,). Además `window.__viDebug = true` en consola muestra cada keydown en un overlay para diagnosticar con teclado físico real.
 - **Motivo:** el usuario (Chrome en iMac) reportaba que el botón funcionaba pero los atajos no; con el botón no hay teclado de por medio. La causa probable: e.key compuesto + posible JS cacheado + foco en DevTools.
