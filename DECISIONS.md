@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-15 — Listener de atajos en window+capture; verificado en navegador real (v0.10.2)
+- **Decisión:** el `keydown` de los atajos (⌥E, ⌥<, Esc) pasa de `document` a **`window` con `capture: true`**, para que llegue aunque otro script de la página haga `stopPropagation` en un nodo intermedio.
+- **Motivo:** al depurar "el atajo no funciona" en el Mac del usuario, las causas reales fueron otras (paquete no instalado en el proyecto → `devtools: command not found`; faltaba la inyección en `baseof.html`; posible caché del JS servido), pero el listener en window+capture es estrictamente más robusto y se verificado en Chromium real: ⌥< togglea inspección/panel y reabre el panel sobre el último elemento (`lastTarget` + `isConnected`).
+- **Consecuencia:** v0.10.2. Tests: 71.
+
 ## 2026-12-15 — Fix del atajo ⌥< en Mac: detección por e.code y no-store en el JS servido (v0.10.1)
 - **Decisión:** el atajo ⌥< se detecta por **`e.code` físico** (`IntlBackslash` en teclado ISO; en ANSI `<` es ⇧, y llega como `e.key === '<'` con `shiftKey`, así que ya no se exige `!shiftKey`, sólo se excluye `e.key === '>'`) y por `e.key` (`'<'` o el compuesto `'«'`). ⌥E pasa a detectarse también por `e.code === 'KeyE'`, porque en Mac con Option `e.key` llega como carácter compuesto (´, «…) y el check antiguo por `e.key === 'e'` podía no disparar. Además `GET /visual-inspector.js` manda **`Cache-Control: no-store`** (antes no: el navegador podía cachear el JS viejo y el atajo nuevo nunca llegaba; tras actualizar hay que hacer un hard reload ⇧⌘R una vez). Al pulsar ⌥E/⌥< se loguea el evento en consola (`[visual-inspector] atajo?`) para depurar.
 - **Motivo:** el usuario reportó que ⌥< no funcionaba en su Mac; las dos causas (key compuesto con Option + caché del script servido) son casos reales en macOS.

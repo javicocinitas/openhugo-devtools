@@ -2,6 +2,12 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.10.2] - 2026-12-15
+
+### Corregido
+- Listener de atajos en **`window` con `capture: true`** (antes en `document`): así ⌥E/⌥< llegan aunque otro handler de la página haga `stopPropagation` en un nodo intermedio.
+- Verificado en navegador real (Chromium sobre `mistral-hugo` con hugo server + bridge): ⌥< entra en modo inspección, clic en un elemento abre el panel, ⌥< lo cierra y ⌥< lo **reabre sobre el mismo elemento** (`lastTarget`); el log `[visual-inspector] atajo?` confirma la detección (`key «`, `code IntlBackslash`, `alt true`). Auto-dv verificado en vivo: guardar clases sobre `<main>` escribió `data-dv="1"` + class + marcador `dv-next=2` en una sola escritura y el resto del archivo quedó byte-idéntico.
+
 ## [0.10.1] - 2026-12-15
 
 ### Corregido

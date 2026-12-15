@@ -911,7 +911,9 @@
     /* Atajo Alt + E                                                      */
     /* ------------------------------------------------------------------ */
 
-    document.addEventListener('keydown', (e) => {
+    // En window con capture: así el atajo llega aunque otro handler de la página
+    // haga stopPropagation en un nodo intermedio.
+    window.addEventListener('keydown', (e) => {
       // En Mac con Option (⌥) pulsado, e.key llega como el carácter compuesto (⌥E → ´, ⌥< → «),
       // así que además de e.key se comprueba e.code (físico, estable en cualquier layout).
       if (e.altKey && (e.code === 'IntlBackslash' || e.code === 'KeyE' || e.key === '<' || e.key === '«')) {
@@ -933,7 +935,7 @@
         if (panelEl.style.display === 'flex') hidePanel();
         else if (inspectorEnabled) disableInspector();
       }
-    });
+    }, true);
 
     window.addEventListener('resize', () => {
       if (inspectorEnabled && currentTarget) {
