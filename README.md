@@ -9,7 +9,9 @@ Inspector visual quirúrgico para proyectos **Hugo** (pensado para trabajar con 
 ```
 Navegador ──clic en elemento──▶ visual-inspector.js (Shadow DOM)
                                         │ POST /save         { filePath, dv?, selector, index, newClasses }
-                                        │ POST /assign-id    { filePath, dv?, selector, index } → fija data-dv="N"
+                                         │                     → si el elemento no tiene data-dv (y no está en {{ range }}),
+                                         │                       se le fija automáticamente al guardar (assignedDv en la respuesta)
+                                        │ POST /assign-id    { filePath, dv?, selector, index } → fija data-dv="N" (endpoint manual; el panel ya no lo usa)
                                         │ POST /insert-html  { filePath, dv?, selector, index, html, position }
                                         │ POST /delete       { filePath, dv?, selector, index }
                                         │ POST /save-markdown { filePath, markdown }   (content/**/*.md)
@@ -63,22 +65,24 @@ npx devtools bridge
 
 Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para abrir el panel.
 
+Atajos de teclado: **`Alt+E`** (⌥E en Mac) activa/desactiva el modo inspección · **`Alt+<`** (⌥< en Mac, dos teclas de la mano izquierda) **abre/cierra el panel** — si el último elemento seleccionado sigue en la página, el panel reaparece sobre él; si no, entra en modo inspección · **`Esc`** cierra el panel.
+
 ## Panel: tres pestañas
 
 - **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo blanco, sin borde, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
 - **Estructura**: mapa Emmet de la sección del elemento seleccionado + editor (ver abajo).
 - **✎ Textos**: abre el editor de `content/` con el `.md` de la página actual.
 
-Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section[data-dv=3]`, `h1#hero[data-dv=1]`) y dos botones pequeños sin icono: **Fijar id** (escribe `data-dv="N"` en el layout vía `POST /assign-id`; sólo aparece si el elemento aún no tiene id) y **Copiar ref**, que copia un JSON con `{ url, filePath, dv, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
+Cabecera fija en las tres pestañas: archivo (`layouts/index.html`), referencia corta del elemento (`section[data-dv=3]`, `h1#hero[data-dv=1]`) y un botón pequeño sin icono: **Copiar ref**, que copia un JSON con `{ url, filePath, dv, selector, index, matchCount, contentFile, outerHTML }` — pégalo en cualquier IA para que localice el elemento sin acceder al puente. Si el camino del elemento cruza archivos (p. ej. `main` en `baseof.html` y el resto en la página), el puente prueba el selector recortando padres por la izquierda.
 
 ## Identificación de elementos: `data-dv="N"`
 
 Cada elemento puede llevar `data-dv="N"`: N numérico, **único por archivo** y **monotónico** (el siguiente es `max(marcador, max data-dv + 1)`; el marcador es el comentario Hugo `{{/* openhugo-devtools:dv-next=N */}}` — en plantillas `{{ define }}` va dentro del bloque, justo tras la primera línea; en el resto, al final del archivo —, así que borrar un elemento nunca hace que se reutilice su número). **Nunca** pongas el marcador como comentario HTML `<!-- ... -->`: el texto literal fuera de un `{{ define }}` hace que Hugo ya no envuelva la página con `baseof.html` y queda en blanco. Es la forma principal y estable de referenciar un elemento (a prueba de cambios de clases y de inserciones/borrados por encima).
 
 - Si el payload trae `dv`, el puente localiza **sólo** por `[data-dv="N"]` (en el archivo pedido y luego en todo `layouts/**`) y **nunca** cae al selector posicional: una ref obsoleta devuelve 404 en vez de editar otro elemento por error. Sin `dv`, se usa el selector `tag:nth-child(n)` como fallback.
-- `POST /assign-id` fija el id (botón **Fijar id** en el panel); `POST /insert-html` asigna `data-dv` automático a la raíz del bloque nuevo (`assignedDv` en la respuesta).
-- Guardas: `data-dv` duplicado en un archivo → 400. Elemento dentro de `{{ range }}/{{ if }}/{{ with }}` → no lleva `data-dv` estático (se repetiría en el DOM): `/assign-id` devuelve 409 y las respuestas incluyen `inRange: true`.
-- **Elementos dentro de `{{ range }}` (plantillas compartidas):** el panel consulta `POST /locate` al seleccionar y muestra un aviso ámbar ("dentro de {{ range }}…"), oculta el botón **Fijar id** (nunca podrá asignarse ahí) y el JSON de **Copiar ref** incluye `inRange: true`. Regla de trabajo: los textos/url/clases por instancia viven en el `.md` de `content/` (edítalos con la pestaña ✎ Textos); cambiar la plantilla en el layout afecta a **todos** los elementos del bucle (al guardar clases sobre una plantilla compartida, el toast lo avisa).
+- **El id se fija solo cuando importa: al guardar.** Al hacer `POST /save` sobre un elemento sin `data-dv` —y fuera de `{{ range }}`—, el puente le asigna el siguiente libre **en la misma escritura** que las clases (splice compuesto `data-dv` + `class` + marcador `dv-next` actualizado) y la respuesta trae `assignedDv`; el panel actualiza la ref al instante. Si el elemento ya tenía `data-dv` (aunque el payload no lo trajera), no se duplica. `POST /assign-id` queda como **endpoint manual** (curl) para fijar un id sin tocar las clases; `POST /insert-html` asigna `data-dv` automático a la raíz del bloque nuevo (`assignedDv` en la respuesta).
+- Guardas: `data-dv` duplicado en un archivo → 400 (también al auto-asignar en `/save`). Elemento dentro de `{{ range }}/{{ if }}/{{ with }}` → no lleva `data-dv` estático (se repetiría en el DOM): `/assign-id` devuelve 409, y en `/save` ahí sólo se guardan las clases (`assignedDv: null`, `inRange: true`).
+- **Elementos dentro de `{{ range }}` (plantillas compartidas):** el panel consulta `POST /locate` al seleccionar y muestra un aviso ámbar ("dentro de {{ range }}…"), y el JSON de **Copiar ref** incluye `inRange: true` (nunca llevará `data-dv` ahí). Regla de trabajo: los textos/url/clases por instancia viven en el `.md` de `content/` (edítalos con la pestaña ✎ Textos); cambiar la plantilla en el layout afecta a **todos** los elementos del bucle (al guardar clases sobre una plantilla compartida, el toast lo avisa).
 - Auditar: `grep -o 'data-dv="[0-9]*"' layouts/**/*.html` y `grep -o 'dv-next=[0-9]*' layouts/**/*.html` (el marcador es comentario Hugo, no se renderiza).
 
 ## Estructura (Emmet): mapa y editor de la web por secciones

@@ -3,7 +3,10 @@
  *
  * Puente local entre el Inspector Visual y los archivos de Hugo.
  * Endpoints: POST /save          { filePath, selector, index, newClasses, matchCount?, dv? }
+ *                                  → si el elemento no tiene data-dv (y no está en {{ range }}),
+ *                                    se le fija automáticamente al guardar (assignedDv en la respuesta)
  *            POST /assign-id     { filePath, selector, index, dv? } → fija data-dv="N" en el layout
+ *                                  (endpoint manual; el panel ya no lo usa: el dv se fija solo al guardar)
  *            POST /locate        { filePath, selector, index, dv? } → { file, inRange, … } (sólo lectura;
  *                                  inRange=true si el elemento está dentro de {{ range }}/{{ if }}/{{ with }})
  *            POST /delete        { filePath, selector, index, dv? }
@@ -357,6 +360,27 @@ function spliceClassAttr(html, node, classAttr) {
   return html.slice(0, insertAt) + ' ' + classAttr + html.slice(insertAt);
 }
 
+/**
+ * Splice conjunto de data-dv + class en el start tag del nodo, sobre el texto
+ * ORIGINAL y aplicando de derecha a izquierda (los offsets de parse5 son del
+ * original; el splice de mayor offset no desplaza al de menor).
+ * Sirve para fijar el id automáticamente al guardar clases (v0.10.0).
+ */
+function spliceDvAndClassAttr(html, node, dv, classAttr) {
+  const loc = node.sourceCodeLocation;
+  if (!loc || !loc.startTag) return null;
+  const insertAt = loc.startTag.startOffset + 1 + node.tagName.length;
+  const dvAttr = `${DV_ATTR}="${dv}"`;
+  const classLoc = loc.attrs && loc.attrs.class;
+  if (classLoc) {
+    // class existe: reemplazarlo primero (offset mayor) y luego insertar data-dv
+    const out = html.slice(0, classLoc.startOffset) + classAttr + html.slice(classLoc.endOffset);
+    return out.slice(0, insertAt) + ' ' + dvAttr + out.slice(insertAt);
+  }
+  // ninguno existe: insertar ambos en la misma posición, data-dv primero
+  return html.slice(0, insertAt) + ' ' + dvAttr + ' ' + classAttr + html.slice(insertAt);
+}
+
 /* ------------------------------------------------------------------ */
 /* Contenido (archivos .md de content/)                               */
 /* ------------------------------------------------------------------ */
@@ -406,6 +430,12 @@ function insertHtmlAt(html, node, fragment, position = 'append') {
 
 /* ------------------------------------------------------------------ */
 /* Endpoint POST /save                                                */
+/*                                                                    */
+/* Si el elemento no tiene data-dv y no está dentro de {{ range }},  */
+/* al guardar se le fija automáticamente el siguiente id libre        */
+/* (splice compuesto data-dv + class + marcador dv-next, una sola   */
+/* escritura) y la respuesta trae assignedDv. Dentro de plantillas     */
+/* compartidas sólo se guardan las clases (inRange: true).             */
 /* ------------------------------------------------------------------ */
 
 async function handleSave(req, res, layoutsDir) {
@@ -454,6 +484,7 @@ async function handleSave(req, res, layoutsDir) {
     let usedSelector = null;
     let usedDv = null;
     let inRange = false;
+    let assignedDv = null; // data-dv fijado automáticamente al guardar (v0.10.0)
 
     if (hasDv) {
       // Con dv NUNCA se hace fallback al selector: una ref obsoleta debe dar 404,
@@ -482,15 +513,62 @@ async function handleSave(req, res, layoutsDir) {
       }
     } else if (cleanSelector === 'body' || cleanSelector === 'html') {
       output = spliceRootTag(html, cleanSelector, classAttr);
-      if (output !== null) usedSelector = cleanSelector;
+      if (output !== null) {
+        usedSelector = cleanSelector;
+        // El id solo importa cuando hay algo que guardar: si el tag raíz no tiene
+        // data-dv, al guardar se le fija automáticamente (igual que en los nodos).
+        const rootDvMatch = html.match(new RegExp('<' + cleanSelector + '\\b[^>]*' + DV_ATTR + '\\s*=\\s*["\']([^"\']*)["\']', 'i'));
+        if (rootDvMatch) {
+          usedDv = rootDvMatch[1];
+        } else {
+          const dup = duplicateDv(html);
+          if (dup) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: `${DV_ATTR}="${dup}" está duplicado en ${path.relative(layoutsDir, file)}. Corrígelo antes de seguir.`
+            });
+          }
+          const chosen = nextDvId(html);
+          output = spliceDvAttrRoot(output, cleanSelector, chosen);
+          if (output === null) continue;
+          output = withDvNextMarker(output, nextDvId(output));
+          usedDv = chosen;
+          assignedDv = chosen;
+        }
+      }
     } else {
       const found = locateInHtml(html, cleanSelector, idx);
       if (found) {
         const loc = found.node.sourceCodeLocation;
         const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
         inRange = isInRange(html, startOffset);
-        output = spliceClassAttr(html, found.node, classAttr);
         usedSelector = found.usedSelector;
+        const existingDv = found.node.attribs && found.node.attribs[DV_ATTR];
+        if (existingDv) {
+          // Ya tenía data-dv en el layout (el payload no lo traía): sólo class
+          usedDv = existingDv;
+          output = spliceClassAttr(html, found.node, classAttr);
+        } else if (!inRange) {
+          // Sin data-dv y fuera de plantilla compartida: al guardar se fija solo,
+          // en la misma escritura que las clases (splice compuesto + marcador).
+          const dup = duplicateDv(html);
+          if (dup) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: `${DV_ATTR}="${dup}" está duplicado en ${path.relative(layoutsDir, file)}. Corrígelo antes de seguir.`
+            });
+          }
+          const chosen = nextDvId(html);
+          output = spliceDvAndClassAttr(html, found.node, chosen, classAttr);
+          if (output === null) continue;
+          output = withDvNextMarker(output, nextDvId(output));
+          usedDv = chosen;
+          assignedDv = chosen;
+        } else {
+          // Dentro de {{ range }}/{{ if }}/{{ with }}: plantilla compartida, nunca
+          // data-dv estático (se repetiría en el DOM). sólo se guardan las clases.
+          output = spliceClassAttr(html, found.node, classAttr);
+        }
       }
     }
 
@@ -513,6 +591,7 @@ async function handleSave(req, res, layoutsDir) {
       requestedFile: filePath,
       selector: usedSelector,
       dv: usedDv,
+      assignedDv, // data-dv fijado automáticamente en esta escritura (null si ya lo tenía o está en range)
       inRange,
       matchCount,
       newClasses,
@@ -1468,6 +1547,7 @@ module.exports = {
   locateByDvInFile,
   spliceDvAttr,
   spliceDvAttrRoot,
+  spliceDvAndClassAttr,
   assignDvToFragment,
   DEFAULT_VAR_ALIASES,
   preprocessAbbreviation,

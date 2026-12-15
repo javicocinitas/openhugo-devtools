@@ -2,8 +2,9 @@
  * visual-inspector.js — Inspector Visual Quirúrgico (Fase 1, versión depurada)
  *
  * Se inyecta solo en {{ if hugo.IsServer }}.
- * Crea un botón flotante rojo en esquina inferior derecha.
- * Alt+E o clic en el botón activa el modo inspección.
+ * Crea un botón flotante en el centro-derecha.
+ * Alt+E (⌥E en Mac) o clic en el botón activa el modo inspección.
+ * Alt+< (⌥< en Mac) abre/cierra el panel (lo reabre sobre el último elemento).
  */
 
 (function () {
@@ -35,6 +36,7 @@
 
   let inspectorEnabled = false;
   let currentTarget = null;
+  let lastTarget = null; // último elemento seleccionado: ⌥< reabre el panel sobre él si sigue en el DOM
   let originalClasses = '';
   let currentFilePath = '';
   let currentSelector = '';
@@ -236,7 +238,6 @@
           <div class="vi-plain" id="vi-file">layouts/_default/single.html</div>
           <div class="vi-ref-row">
             <div class="vi-ref" id="vi-ref">—</div>
-            <button class="vi-btn sm" id="vi-assign-id" title="Fijar data-dv en el layout (id numérico estable para la IA)">Fijar id</button>
             <button class="vi-btn sm" id="vi-copy-ref" title="Copiar referencia (archivo+dv+selector+index+inRange) para una IA">Copiar ref</button>
           </div>
           <div class="vi-warn" id="vi-inrange"></div>
@@ -297,7 +298,6 @@
     const toast = $('#vi-toast');
     const refEl = $('#vi-ref');
     const btnCopyRef = $('#vi-copy-ref');
-    const btnAssignId = $('#vi-assign-id');
     const inrangeEl = $('#vi-inrange');
 
     const emmetInput = $('#vi-emmet-input');
@@ -408,6 +408,19 @@
       dockButton();
     }
 
+    // ⌥< (Alt+<): abrir/cerrar el panel. Si el último elemento seleccionado sigue
+    // en el DOM, el panel reaparece sobre él; si no, entra en modo inspección
+    // para elegir un elemento con un clic.
+    function togglePanel() {
+      if (panelEl.style.display === 'flex') {
+        if (emmetDirty) showToast('Había cambios sin aplicar en la pestaña Estructura');
+        hidePanel();
+        return;
+      }
+      if (lastTarget && lastTarget.isConnected) openInspector(lastTarget);
+      else enableInspector();
+    }
+
     // Con el panel abierto, el botón se oculta (no cumple función)
     function dockButton() {
       floatBtn.style.display = 'none';
@@ -423,6 +436,7 @@
 
     function openInspector(el) {
       currentTarget = el;
+      lastTarget = el; // ⌥< reabre el panel sobre este elemento mientras siga en el DOM
       originalClasses = el.getAttribute('class') || '';
       currentFilePath = detectCurrentFile(el);
       currentSelector = getStrictSelector(el);
@@ -433,7 +447,6 @@
 
       fileEl.innerHTML = '<strong>' + escapeHtml(currentFilePath) + '</strong>';
       refEl.textContent = shortLabel(el);
-      btnAssignId.style.display = currentDv ? 'none' : '';
       clearEmmetPreview();
 
       // ¿El elemento vive dentro de {{ range }}/{{ if }}/{{ with }}? (plantilla compartida:
@@ -455,7 +468,6 @@
           if (currentInRange) {
             inrangeEl.textContent = 'dentro de {{ range }}: plantilla compartida — no lleva data-dv. Textos/url/clases por instancia: ' + guessContentFile() + '. Cambiar la plantilla afecta a todos los elementos del bucle.';
             inrangeEl.style.display = '';
-            btnAssignId.style.display = 'none'; // un id estático se repetiría en el DOM
           }
         })
         .catch(() => { /* el puente puede no estar; el resto del panel sigue funcionando */ });
@@ -501,35 +513,9 @@
         .catch(() => showToast('Error al copiar'));
     });
 
-    // Fijar id: POST /assign-id → el puente escribe data-dv="N" (max+1 del archivo) en el layout
-    btnAssignId.addEventListener('click', async () => {
-      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
-      try {
-        const r = await fetch(BRIDGE_BASE + '/assign-id', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            filePath: currentFilePath,
-            selector: currentSelector,
-            index: currentIndex,
-            dv: currentDv || undefined
-          })
-        });
-        const j = await r.json();
-        if (r.ok && j.ok) {
-          currentDv = String(j.dv);
-          currentTarget.setAttribute('data-dv', currentDv);
-          refEl.textContent = shortLabel(currentTarget);
-          btnAssignId.style.display = 'none';
-          showToast(j.already ? `Ya tenía data-dv=${j.dv}` : `data-dv=${j.dv} fijado en ${j.file || currentFilePath} — Hugo recarga solo`, 'vi-toast success');
-        } else {
-          showToast('Error: ' + (j.error || 'desconocido'));
-        }
-      } catch (err) {
-        showToast('No se pudo contactar con el puente (puerto 3000)');
-        console.error(err);
-      }
-    });
+    // (El botón "Fijar id" desapareció en v0.10.0: el data-dv se fija solo al
+    // guardar — POST /save devuelve assignedDv. POST /assign-id queda como
+    // endpoint manual en el puente.)
 
     textarea.addEventListener('input', () => {
       if (currentTarget) currentTarget.className = textarea.value;
@@ -568,8 +554,16 @@
         });
         const result = await response.json();
         if (response.ok && result.ok) {
+          // Si el elemento no tenía data-dv, el puente se lo ha fijado al guardar
+          if (result.assignedDv) {
+            currentDv = String(result.assignedDv);
+            if (currentTarget) currentTarget.setAttribute('data-dv', currentDv);
+            if (currentTarget) refEl.textContent = shortLabel(currentTarget);
+          }
           if (result.inRange || currentInRange) {
             showToast('Guardado en disco — plantilla compartida: afecta a todos los elementos del bucle', 'vi-toast success');
+          } else if (result.assignedDv) {
+            showToast('Guardado en disco · data-dv=' + result.assignedDv + ' fijado automáticamente', 'vi-toast success');
           } else {
             showToast('Guardado en disco', 'vi-toast success');
           }
@@ -878,7 +872,7 @@
 
     const floatBtn = document.createElement('div');
     floatBtn.id = FLOAT_BTN_ID;
-    floatBtn.title = 'Inspector Visual (Alt + E)';
+    floatBtn.title = 'Inspector (Alt+E) · Panel (Alt+<)';
     // Círculo negro 24x24 con punto blanco concéntrico 18x18
     floatBtn.style.cssText = `
       position: fixed !important;
@@ -922,6 +916,14 @@
         e.preventDefault();
         if (inspectorEnabled) disableInspector();
         else enableInspector();
+      }
+      // ⌥< (Option + < en Mac, dos teclas de la mano izquierda): abrir/cerrar el panel.
+      // En teclado ISO la tecla < tiene e.code 'IntlBackslash'; con Option pulsado
+      // e.key llega como «, por eso se comprueba e.code además de e.key.
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey &&
+          (e.code === 'IntlBackslash' || e.key === '<')) {
+        e.preventDefault();
+        togglePanel();
       }
       if (e.key === 'Escape') {
         if (panelEl.style.display === 'flex') hidePanel();

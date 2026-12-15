@@ -44,7 +44,7 @@ test('health responde ok', async () => {
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('save actualiza solo el atributo class y preserva {{ }}', async () => {
+test('save actualiza el atributo class, fija data-dv automático al guardar y preserva {{ }}', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
   const file = path.join(dir, 'layouts', '_default', 'baseof.html');
@@ -58,15 +58,17 @@ test('save actualiza solo el atributo class y preserva {{ }}', async () => {
   });
   assert.strictEqual(r.status, 200);
   assert.strictEqual(r.body.ok, true);
+  assert.strictEqual(r.body.assignedDv, '1'); // v0.10.0: el id se fija solo al guardar
 
   const after = fs.readFileSync(file, 'utf8');
-  assert.ok(after.includes('<main class="container-max nuevo">'));
+  assert.ok(/<main[^>]*data-dv="1"[^>]*class="container-max nuevo"/.test(after), 'data-dv + class en el mismo tag');
   assert.ok(after.includes('{{ if hugo.IsServer }}')); // plantillas intactas
-  assert.strictEqual((after.match(/\{\{/g) || []).length, (original.match(/\{\{/g) || []).length);
+  const countTpl = (s) => (stripHugoComments(s).match(/\{\{/g) || []).length;
+  assert.strictEqual(countTpl(after), countTpl(original)); // el marcador dv-next no cuenta como plantilla
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('save en body (regex) funciona', async () => {
+test('save en body (regex) funciona y fija data-dv en el tag raíz', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
   const r = await postSave(base, {
@@ -77,7 +79,8 @@ test('save en body (regex) funciona', async () => {
   });
   assert.strictEqual(r.body.ok, true);
   const after = fs.readFileSync(path.join(dir, 'layouts/_default/baseof.html'), 'utf8');
-  assert.ok(after.includes('<body class="bg-sky-50">'));
+  assert.strictEqual(r.body.assignedDv, '1'); // v0.10.0: también se fija en el tag raíz
+  assert.ok(/<body[^>]*data-dv="1"[^>]*class="bg-sky-50"|<body[^>]*class="bg-sky-50"[^>]*data-dv="1"/.test(after));
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
@@ -537,7 +540,7 @@ test('GET /visual-inspector.js sirve el panel con pestañas y botón copiar ref'
 /* data-dv: identificación estable por id numérico por archivo       */
 /* ------------------------------------------------------------------ */
 
-const { nextDvId, duplicateDv, isInRange, assignDvToFragment } = require('../src/bridge.js');
+const { nextDvId, duplicateDv, isInRange, assignDvToFragment, stripHugoComments } = require('../src/bridge.js');
 
 test('helpers data-dv: nextDvId usa el marcador dv-next y nunca reutiliza tras borrar; duplicateDv detecta repetidos', () => {
   assert.strictEqual(nextDvId('<section></section>'), '1');
@@ -767,6 +770,117 @@ test('POST /save por dv en body (regex) funciona', async () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* POST /save fija data-dv automáticamente al guardar (v0.10.0)          */
+/* ------------------------------------------------------------------ */
+
+test('POST /save sin dv fija data-dv automáticamente: class + dv + marcador en una escritura', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section class="py-16"><h1>Hola</h1></section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'section', index: 0, newClasses: 'py-32' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.ok, true);
+  assert.strictEqual(r.body.assignedDv, '1');
+  assert.strictEqual(r.body.dv, '1');
+
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(/<section[^>]*data-dv="1"[^>]*class="py-32"|<section[^>]*class="py-32"[^>]*data-dv="1"/.test(after), 'data-dv + class en el mismo tag');
+  assert.ok(after.includes('{{/* openhugo-devtools:dv-next=2 */}}'), 'marcador dv-next=2 como comentario Hugo');
+  assert.ok(after.includes('{{ define "main" }}'), 'plantilla intacta');
+
+  // segundo save ya con dv: no reasigna
+  const r2 = await postSave(base, { filePath: 'layouts/index.html', dv: '1', selector: 'section', index: 0, newClasses: 'py-40' });
+  assert.strictEqual(r2.status, 200);
+  assert.strictEqual(r2.body.assignedDv, null);
+  const after2 = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after2.includes('class="py-40"'));
+  assert.strictEqual((after2.match(/data-dv="1"/g) || []).length, 1, 'un solo data-dv="1"');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save sin dv asigna el siguiente libre (gana el marcador dv-next) y no reutiliza tras borrar', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section data-dv="1" class="a">x</section>\n<div class="caja">y</div>\n{{/* openhugo-devtools:dv-next=5 */}}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'div', index: 0, newClasses: 'caja-nueva' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.assignedDv, '5'); // gana el marcador (5), no max+1 (2)
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('data-dv="5"'));
+  assert.ok(after.includes('dv-next=6'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save dentro de {{ range }} guarda sólo clases: sin data-dv nuevo, inRange=true, assignedDv=null', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ range .Pages }}\n<article class="card">x</article>\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'article', index: 0, newClasses: 'card nueva' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.inRange, true);
+  assert.strictEqual(r.body.assignedDv, null);
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.ok(after.includes('class="card nueva"'));
+  assert.ok(!after.includes('data-dv'), 'sin data-dv en plantilla compartida');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save sin dv sobre elemento que YA tiene data-dv en el layout no duplica (devuelve el existente)', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section data-dv="7" class="py-16">x</section>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'section', index: 0, newClasses: 'py-24' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.assignedDv, null);
+  assert.strictEqual(r.body.dv, '7');
+  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  assert.strictEqual((after.match(/data-dv=/g) || []).length, 1, 'un solo data-dv');
+  assert.ok(after.includes('class="py-24"'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save en body sin dv fija data-dv al tag raíz (regex) junto a la class', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const r = await postSave(base, { filePath: 'layouts/_default/baseof.html', selector: 'body', index: 0, newClasses: 'bg-sky-50' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.assignedDv, '1');
+  const after = fs.readFileSync(path.join(dir, 'layouts', '_default', 'baseof.html'), 'utf8');
+  assert.ok(/<body[^>]*data-dv="1"[^>]*class="bg-sky-50"|<body[^>]*class="bg-sky-50"[^>]*data-dv="1"/.test(after));
+  assert.ok(after.includes('dv-next=2'));
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('POST /save sin dv con data-dv duplicado en el archivo → 400 y archivo intacto', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<section data-dv="2" class="a">x</section>\n<div data-dv="2" class="b">y</div>\n<p class="libre">z</p>\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const before = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  // el elemento objetivo (p) NO tiene dv: la auditoría de duplicados bloquea antes de asignar
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'p', index: 0, newClasses: 'z' });
+  assert.strictEqual(r.status, 400);
+  assert.ok(r.body.error.includes('duplicado'));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8'), before);
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+/* ------------------------------------------------------------------ */
 /* POST /locate (inRange)                                             */
 /* ------------------------------------------------------------------ */
 
@@ -807,14 +921,16 @@ test('el cliente consulta /locate al seleccionar y mete inRange en la ref copiad
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('el cliente sirve el botón Fijar id y la etiqueta usa data-dv (sin primera clase)', async () => {
+test('el cliente ya no tiene botón Fijar id (el dv se fija solo al guardar) y trae el atajo ⌥< del panel', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
   const res = await fetch(base + '/visual-inspector.js');
   const text = await res.text();
-  assert.ok(text.includes('vi-assign-id'), 'botón Fijar id');
-  assert.ok(text.includes('/assign-id'), 'llama a POST /assign-id');
-  assert.ok(text.includes("[data-dv=' + dv + ']'") || text.includes('[data-dv='), 'shortLabel muestra data-dv');
-  assert.ok(!text.includes('primeraClase') || !text.includes("split(/\\s+/)[0]"), 'ya no se identifica por la primera clase');
+  assert.ok(!text.includes('vi-assign-id'), 'sin botón Fijar id en el panel');
+  assert.ok(text.includes('assignedDv'), 'el guardado lee assignedDv del puente');
+  assert.ok(text.includes('IntlBackslash'), 'atajo ⌥< por e.code (teclado ISO)');
+  assert.ok(text.includes('togglePanel'), 'togglePanel abrir/cerrar panel');
+  assert.ok(text.includes('lastTarget'), 'reabre sobre el último elemento (isConnected)');
+  assert.ok(text.includes('[data-dv='), 'shortLabel muestra data-dv');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });

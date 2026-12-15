@@ -2,6 +2,19 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.10.0] - 2026-12-15
+
+### Añadido
+- **Atajo `Alt+<` (⌥< en Mac) para abrir/cerrar el panel**: si el último elemento seleccionado sigue en el DOM, el panel reaparece sobre él (`lastTarget` + `isConnected`); si no, entra en modo inspección. Se detecta por `e.code === 'IntlBackslash'` (teclado ISO) porque con Option pulsado `e.key` llega como «. Al cerrar con edición pendiente en la pestaña Estructura, el toast avisa. Tooltip del botón: "Inspector (Alt+E) · Panel (Alt+<)". `Alt+E` y `Esc` sin cambios.
+- **`POST /save` fija `data-dv` automáticamente al guardar**: si el elemento localizado no tiene `data-dv` y no está dentro de `{{ range }}/{{ if }}/{{ with }}`, el puente le asigna el siguiente libre en la MISMA escritura que las clases (splice compuesto `data-dv` + `class` sobre el texto original + marcador `dv-next` actualizado) y la respuesta trae `assignedDv` (y `dv`). En `body`/`html` también (vía regex). El panel lee `assignedDv` y actualiza la ref al instante.
+
+### Cambiado
+- **Fuera el botón "Fijar id" del panel**: el id sólo importa cuando hay algo que guardar, así que se fija solo en el `save`. `POST /assign-id` se conserva como endpoint manual (curl/tests); sus guardas siguen (409 en `{{ range }}`, 400 en duplicado).
+- Guardas en el auto-assign de `/save`: `data-dv` duplicado en el archivo → 400 con el archivo intacto; si el elemento ya tenía `data-dv` aunque el payload no lo trajera, no se duplica y la respuesta lleva ese `dv`.
+
+### Tests
+- 6 nuevos (70 en total): auto-assign en `/save` (nodo y `body`, marcador, `assignedDv`, no reasignación con dv, marcador gana a max+1, `{{ range }}` guarda sólo clases, elemento con dv previo no duplica, duplicado → 400), y el test del cliente actualizado (sin `vi-assign-id`, con `assignedDv`, `IntlBackslash`, `togglePanel`, `lastTarget`). Los tests antiguos de `/save` base actualizados al nuevo comportamiento (dv automático).
+
 ## [0.9.0] - 2026-12-14
 
 ### Cambiado
