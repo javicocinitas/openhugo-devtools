@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.3] - 2026-12-16
+
+### Cambiado
+- **Panel flotante en todos los tamaños** (se retira el dock/hoja inferior introducidos en 0.14.0): ≥640px igual que siempre (360×500 centrado a la derecha), ahora con ancho seguro `min(360px, calc(100vw - 32px))` para que nunca se desborde de la ventana. **<640px: el panel pasa a 400px de alto** (antes 500) para dejar más web visible alrededor al trabajar en móvil.
+
+### Tests
+- `test/bridge.test.js`: el test del cliente servido verifica el ancho seguro del flotante y la media query `max-width: 639px` → `height: 400px`. 86 tests en verde. Verificado E2E en navegador real sobre mistral-hugo: flotante 360×500 a viewport ~1000px; alto 400px en <640px comprobado forzando la media query con un override (el navegador embebido no baja de ~1000px de viewport).
+
 ## [0.13.2] - 2026-12-16
 
 ### Corregido

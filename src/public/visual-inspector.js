@@ -316,11 +316,15 @@
       :host { font-family: system-ui, sans-serif; font-size: 13px; color: #e2e8f0; color-scheme: dark; }
       #${PANEL_ID} {
         position: fixed; right: 24px; top: 50%; transform: translateY(-50%);
-        width: 360px; height: 500px; max-height: calc(100vh - 32px);
+        width: min(360px, calc(100vw - 32px)); height: 500px; max-height: calc(100vh - 32px);
         background: #0f172a; border: 1px solid #1e293b; border-radius: 12px;
         box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.55);
         z-index: 2147483647; display: none; flex-direction: column; overflow: hidden;
         animation: vi-fadeIn 0.18s ease-out;
+      }
+      /* Móvil (<640px): panel flotante más bajo (400px) para dejar más web visible alrededor */
+      @media (max-width: 639px) {
+        #${PANEL_ID} { height: 400px; }
       }
       @keyframes vi-fadeIn { from { opacity: 0; } to { opacity: 1; } }
       .vi-close { position: absolute; top: 8px; right: 10px; background: none; border: none; cursor: pointer; font-size: 18px; color: #94a3b8; line-height: 1; padding: 2px 6px; border-radius: 6px; z-index: 2; }
