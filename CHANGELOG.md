@@ -2,6 +2,16 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.2] - 2026-12-16
+
+### Corregido
+- **El caret ya no se "engancha" tras completar con Tab.** Antes el caret quedaba dentro de la clase completada (delante del espacio), así que seguir escribiendo metía letras en esa clase (`text-sky-500x`). Ahora el caret va **después** del espacio: escribir continúa un token nuevo. El ciclo con Tab repetido se conserva (mira el token anterior) y ya no acumula espacios al ciclar; con un único match Tab es no-op.
+- **El despliegue de `nombre(…)` pasa a ser sólo con clic y estrictamente dentro del token.** Antes las flechas del teclado (y el clic justo después del token) expandían el componente y teleportaban el caret. Ahora las flechas no mutan el texto.
+- **Handlers del editor a prueba de errores**: `input`, `keydown`(Tab) y `click` van en try/catch — un error interno no puede romper la escritura del textarea. El re-escaneo de reglas CSS pasa a debounce de 300 ms.
+
+### Tests
+- Verificado E2E en navegador real: `text-sky`+Tab → `text-sky-500 ` con caret=13 (tras el espacio); escribir después → `text-sky-500 underline` (la clase no se corrompe); Tab×3 con un solo match → estable; `text-s`+Tab cicla (`text-sm ` → `text-start ` → `text-sky-500 ` → …) y Shift+Tab vuelve; clic fuera de `caja(…)` no despliega, flecha dentro no despliega, clic dentro sí. 86 tests en verde.
+
 ## [0.13.1] - 2026-12-16
 
 ### Corregido

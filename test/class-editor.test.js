@@ -33,7 +33,7 @@ test('GET /visual-inspector.js v0.13: autocompletado con Tab y aviso de typos (s
 
   // Tab completa el token del caret y cicla
   assert.ok(text.includes('completeWithTab'), 'handler de Tab para autocompletar');
-  assert.ok(text.includes("e.key === 'Tab'"), 'Tab secuestrado en el editor de clases');
+  assert.ok(text.includes("e.key !== 'Tab'"), 'Tab secuestrado en el editor de clases');
   assert.ok(text.includes('candidatesFor'), 'candidatos desde clases conocidas');
   // set de clases reales leído del CSS de la página (link compilado + tailwind-browser vivo)
   assert.ok(text.includes('classesFromCssRules'), 'escaneo de reglas CSS para validar');

@@ -251,7 +251,7 @@
     knownRefreshTimer = setTimeout(() => {
       refreshKnownClasses();
       if (panelIsOpen()) onKnownRefreshed();
-    }, 200);
+    }, 300);
   }
 
   // ¿El token genera regla en el build? (componente nombre(…) y valor arbitrario […] → válidos por sintaxis)
@@ -677,25 +677,36 @@
     }
 
     function completeWithTab(shiftKey) {
+      const value = textarea.value;
       const pos = textarea.selectionStart;
       if (pos == null) return;
-      const cur = currentToken(textarea.value, pos);
+      let cur = currentToken(value, pos);
+      // ¿ciclando sobre una completar anterior? (caret justo después de "match "):
+      // entonces el token anterior es el que acabamos de completar
+      if (!cur.token && tabCycle && pos > 0) {
+        const prev = currentToken(value, pos - 1);
+        if (prev.token && prev.token === tabCycle.matches[tabCycle.index] && prev.start === tabCycle.start) cur = prev;
+      }
       if (!cur.token) { tabCycle = null; return; }
-      // un único match ya aplicado → no hacer nada (no añadir más espacios)
-      if (tabCycle && tabCycle.matches.length === 1 && cur.token === tabCycle.matches[0]) { tabCycle = null; return; }
       if (tabCycle && cur.token === tabCycle.matches[tabCycle.index] && cur.start === tabCycle.start) {
+        if (tabCycle.matches.length === 1) { tabCycle = null; return; } // un único match ya puesto → no-op
         tabCycle.index = shiftKey
           ? (tabCycle.index - 1 + tabCycle.matches.length) % tabCycle.matches.length
           : (tabCycle.index + 1) % tabCycle.matches.length;
       } else {
-        const matches = candidatesFor(cur.token);
-        if (!matches.length) { tabCycle = null; return; }
+        const matches = candidatesFor(cur.token).filter(c => c !== cur.token);
+        if (!matches.length) { tabCycle = null; return; } // sin match (o ya aplicado): Tab no hace nada
         tabCycle = { start: cur.start, matches, index: shiftKey ? matches.length - 1 : 0 };
       }
       const chosen = tabCycle.matches[tabCycle.index];
       const insert = chosen + (chosen.endsWith(':') ? '' : ' '); // variante → sin espacio, para seguir tecleando
-      textarea.value = textarea.value.slice(0, cur.start) + insert + textarea.value.slice(cur.end);
-      const caret = cur.start + chosen.length; // antes del espacio: Tab repetido cicla
+      // al reemplazar, tragamos los espacios que queden detrás para no acumularlos al ciclar
+      let end = cur.end;
+      while (end < value.length && /\s/.test(value[end])) end++;
+      textarea.value = value.slice(0, cur.start) + insert + value.slice(end);
+      // v0.13.2: caret DESPUÉS del espacio → seguir escribiendo empieza un token nuevo
+      // (antes quedaba dentro de la clase completada y las letras la corrompían)
+      const caret = cur.start + insert.length;
       textarea.setSelectionRange(caret, caret);
       applyLivePreview();
       syncHighlight();
@@ -704,8 +715,11 @@
       scheduleKnownRefresh();
     }
 
-    // Clic (o flechas) sobre un componente colapsado nombre(…) → se despliega
-    // con sus clases internas dentro del paréntesis, caret al final
+    // Clic DENTRO de un componente colapsado nombre(…) → se despliega
+    // con sus clases internas dentro del paréntesis, caret al final.
+    // v0.13.2: sólo si el clic cae estrictamente dentro del token (no justo después,
+    // que es donde se clica para escribir otra clase) y sólo con clic: las flechas
+    // nunca mutan el texto (antes el caret "se enganchaba" al moverse).
     function expandComponentAtCaret() {
       if (!currentTarget) return;
       const pos = textarea.selectionStart;
@@ -714,7 +728,7 @@
       const re = /([A-Za-z][A-Za-z0-9_-]*)\(\s*(?:…|\.\.\.)\s*\)/g;
       let m;
       while ((m = re.exec(val)) !== null) {
-        if (pos >= m.index && pos <= m.index + m[0].length) {
+        if (pos >= m.index && pos < m.index + m[0].length) {
           const name = m[1];
           if (componentsMap[name] === undefined) return;
           const expanded = name + '(' + componentsMap[name] + ')';
@@ -885,26 +899,28 @@
     // guardar — POST /save devuelve assignedDv. POST /assign-id queda como
     // endpoint manual en el puente.)
 
+    // Todo handler del editor a prueba de errores (v0.13.2): un fallo interno nunca
+    // rompe la escritura ni el caret del textarea.
     textarea.addEventListener('input', () => {
-      applyLivePreview();
-      syncHighlight();
-      updateCompHint();
-      updateTypoHint();
-      scheduleKnownRefresh(); // la preview puede haber generado clases nuevas en el build vivo
+      try {
+        applyLivePreview();
+        syncHighlight();
+        updateCompHint();
+        updateTypoHint();
+        scheduleKnownRefresh(); // la preview puede haber generado clases nuevas en el build vivo
+      } catch (err) { console.error('[visual-inspector] input:', err); }
     });
 
     // v0.13.0 — Tab completa el token del caret con clases conocidas (cicla con Tab repetido)
     textarea.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        completeWithTab(e.shiftKey);
-      }
+      if (e.key !== 'Tab') return;
+      e.preventDefault();
+      try { completeWithTab(e.shiftKey); } catch (err) { console.error('[visual-inspector] Tab:', err); }
     });
 
-    // Clic o flechas sobre un componente colapsado nombre(…) → se despliega
-    textarea.addEventListener('click', expandComponentAtCaret);
-    textarea.addEventListener('keyup', (e) => {
-      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) expandComponentAtCaret();
+    // Clic DENTRO de un componente colapsado nombre(…) → se despliega (sin flechas)
+    textarea.addEventListener('click', () => {
+      try { expandComponentAtCaret(); } catch (err) { console.error('[visual-inspector] expand:', err); }
     });
 
     textarea.addEventListener('scroll', () => {
