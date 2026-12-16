@@ -42,6 +42,7 @@
   let currentIndex = 0;
   let currentDv = ''; // data-dv del elemento seleccionado ('' = sin etiquetar todavía)
   let currentInRange = false; // true si el elemento está dentro de {{ range }}/{{ if }}/{{ with }}
+  let componentsMap = {}; // v0.12.0: nombre de componente (@utility) → clases internas ("px-6 py-2 …")
 
   /* ------------------------------------------------------------------ */
   /* Utilidades                                                         */
@@ -130,11 +131,56 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Clases componente (v0.12.0): nombre(clases) ↔ @utility del CSS      */
+  /* ------------------------------------------------------------------ */
+
+  // Carga el mapa nombre → clases internas desde el puente (GET /components)
+  async function loadComponents() {
+    try {
+      const r = await fetch(BRIDGE_BASE + '/components');
+      const j = await r.json();
+      if (r.ok && j.ok && Array.isArray(j.components)) {
+        componentsMap = {};
+        for (const c of j.components) componentsMap[c.name] = c.classes || '';
+      }
+    } catch { /* sin puente: sin componentes */ }
+  }
+
+  // Vista del editor: los componentes conocidos se muestran colapsados como nombre(…)
+  function displayClasses(raw) {
+    return String(raw || '').split(/\s+/).filter(Boolean).map(tok => {
+      if (!tok.includes('(') && componentsMap[tok] !== undefined) return tok + '(…)';
+      return tok;
+    }).join(' ');
+  }
+
+  // Preview en vivo sobre el elemento: nombre(…) → nombre; nombre(clases) → las
+  // clases sueltas (así se ve el resultado real); nombre(eliminar) → se quita.
+  function previewClasses(text) {
+    const re = /([A-Za-z][A-Za-z0-9_-]*)\(([^()]*)\)/g;
+    const out = [];
+    const pushPlain = (s) => { for (const t of s.split(/\s+/)) if (t) out.push(t); };
+    let last = 0, m;
+    text = String(text || '');
+    while ((m = re.exec(text)) !== null) {
+      pushPlain(text.slice(last, m.index));
+      last = m.index + m[0].length;
+      const inner = m[2].trim();
+      if (/^(eliminar|borrar|delete)$/i.test(inner)) continue;
+      if (inner === '' || /^(…|\.\.\.)$/.test(inner)) { out.push(m[1]); continue; }
+      for (const t of inner.split(/\s+/)) if (t) out.push(t);
+    }
+    pushPlain(text.slice(last));
+    return out.join(' ');
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Shadow DOM y UI                                                    */
   /* ------------------------------------------------------------------ */
 
   function buildUI() {
     console.log('[visual-inspector] buildUI iniciado');
+    loadComponents(); // v0.12.0: mapa de componentes (@utility) para pintar nombre(…)
 
     const host = document.createElement('div');
     host.id = HOST_CLASS;
@@ -180,6 +226,8 @@
       .cls-color   { color: #f472b6; }                                  /* bg-, text color, border color... */
       .cls-border  { color: #a78bfa; }                                  /* rounded-, border-, shadow-... */
       .cls-other   { color: #cbd5e1; }                                  /* resto */
+      .cls-component { color: #fb923c; font-weight: 700; }            /* nombre de componente: boton( */
+      .cls-ellipsis  { color: #64748b; font-style: italic; }           /* … colapsado */
       .vi-actions { display: flex; gap: 8px; margin-top: 4px; }
       .vi-btn { flex: 1; padding: 8px 12px; border: 1px solid #334155; border-radius: 8px; background: #1e293b; color: #e2e8f0; font-weight: 600; font-size: 12px; cursor: pointer; }
       .vi-btn.sm { flex: none; padding: 4px 8px; font-size: 11px; }
@@ -218,6 +266,8 @@
       .vi-ref-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 22px; /* hueco para la × de cerrar */ }
       .vi-ref { flex: 0 1 auto; min-width: 0; font-family: ui-monospace, monospace; font-size: 12px; color: #f1f5f9; font-weight: 600; word-break: break-all; }
       .vi-warn { display: none; font-size: 11px; color: #fbbf24; line-height: 1.4; }
+      .vi-hint { display: none; font-size: 11px; color: #64748b; line-height: 1.4; }
+      .vi-hint b { color: #fb923c; font-weight: 700; }
       .vi-tabs { display: flex; gap: 4px; border-bottom: 1px solid #1e293b; margin-top: 4px; }
       .vi-tab { flex: 1; padding: 6px 10px; font-size: 12px; font-weight: 600; background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; color: #94a3b8; }
       .vi-tab:hover { color: #e2e8f0; }
@@ -267,6 +317,7 @@
           <pre class="vi-highlight" id="vi-highlight" aria-hidden="true"></pre>
           <textarea class="vi-textarea" id="vi-classes" spellcheck="false"></textarea>
         </div>
+          <div class="vi-hint" id="vi-comp-hint">clic en <b>nombre(…)</b> para desplegar y editar el componente — el cambio afecta a todos los elementos que lo usan</div>
           <div class="vi-actions">
             <button class="vi-btn" id="vi-undo">Deshacer</button>
             <button class="vi-btn" id="vi-copy">Copiar</button>
@@ -308,6 +359,7 @@
     const refEl = $('#vi-ref');
     const btnCopyRef = $('#vi-copy-ref');
     const inrangeEl = $('#vi-inrange');
+    const compHintEl = $('#vi-comp-hint');
 
     const emmetInput = $('#vi-emmet-input');
     const emmetHtmlPre = $('#vi-emmet-html');
@@ -357,14 +409,39 @@
       return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
+    // Tokenizador que respeta paréntesis: `boton(px-6 py-2)` es UN token;
+    // un paréntesis suelto (m[3]) se pinta tal cual para no romper el alineado.
     function renderHighlight(text) {
-      const tokens = text.split(/(\s+)/); // conserva espacios
+      const re = /(\s+)|([^\s()]+(?:\([^()]*\))?)|([()])/g;
+      let m;
       let html = '';
-      for (const tok of tokens) {
-        if (!tok || /^\s+$/.test(tok)) { html += escapeHtml(tok); continue; }
-        const { variant, base, cat } = classCategory(tok);
-        html += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
-                `<span class="${cat}">${escapeHtml(base)}</span>`;
+      while ((m = re.exec(text)) !== null) {
+        if (m[1] !== undefined) { html += escapeHtml(m[1]); continue; }
+        if (m[3] !== undefined) { html += `<span class="cls-ellipsis">${escapeHtml(m[3])}</span>`; continue; }
+        const tok = m[2];
+        const cm = tok.match(/^([A-Za-z][A-Za-z0-9_-]*)\(([^()]*)\)$/);
+        if (cm) {
+          // componente: nombre( … ) — nombre en naranja, interior coloreado por categoría
+          const inner = cm[2].trim();
+          html += `<span class="cls-component">${escapeHtml(cm[1])}(</span>`;
+          if (inner === '' || /^(…|\.\.\.)$/.test(inner)) {
+            html += `<span class="cls-ellipsis">${escapeHtml(inner === '' ? '…' : inner)}</span>`;
+          } else {
+            const parts = [];
+            for (const cls of inner.split(/\s+/)) {
+              if (!cls) continue;
+              const { variant, base, cat } = classCategory(cls);
+              parts.push((variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
+                         `<span class="${cat}">${escapeHtml(base)}</span>`);
+            }
+            html += parts.join(' ');
+          }
+          html += `<span class="cls-component">)</span>`;
+        } else {
+          const { variant, base, cat } = classCategory(tok);
+          html += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
+                  `<span class="${cat}">${escapeHtml(base)}</span>`;
+        }
       }
       // espacio extra final para que el alto cuadre con el textarea
       highlightEl.innerHTML = html + '\n';
@@ -374,6 +451,47 @@
       renderHighlight(textarea.value);
       highlightEl.scrollTop = textarea.scrollTop;
       highlightEl.scrollLeft = textarea.scrollLeft;
+    }
+
+    // Aplica la preview en vivo al elemento (componentes: nombre(…) → nombre, etc.)
+    function applyLivePreview() {
+      if (currentTarget) currentTarget.className = previewClasses(textarea.value);
+    }
+
+    // Muestra la pista sólo si hay algún componente conocido en el editor
+    function updateCompHint() {
+      const re = /([A-Za-z][A-Za-z0-9_-]*)\(/g;
+      let has = false;
+      let m;
+      while ((m = re.exec(textarea.value)) !== null) {
+        if (componentsMap[m[1]] !== undefined) { has = true; break; }
+      }
+      compHintEl.style.display = has ? 'block' : 'none';
+    }
+
+    // Clic (o flechas) sobre un componente colapsado nombre(…) → se despliega
+    // con sus clases internas dentro del paréntesis, caret al final
+    function expandComponentAtCaret() {
+      if (!currentTarget) return;
+      const pos = textarea.selectionStart;
+      if (pos == null) return;
+      const val = textarea.value;
+      const re = /([A-Za-z][A-Za-z0-9_-]*)\(\s*(?:…|\.\.\.)\s*\)/g;
+      let m;
+      while ((m = re.exec(val)) !== null) {
+        if (pos >= m.index && pos <= m.index + m[0].length) {
+          const name = m[1];
+          if (componentsMap[name] === undefined) return;
+          const expanded = name + '(' + componentsMap[name] + ')';
+          textarea.value = val.slice(0, m.index) + expanded + val.slice(m.index + m[0].length);
+          const caret = m.index + expanded.length;
+          textarea.setSelectionRange(caret, caret);
+          syncHighlight();
+          applyLivePreview();
+          updateCompHint();
+          return;
+        }
+      }
     }
 
     console.log('[visual-inspector] Elementos del panel obtenidos:', {
@@ -470,8 +588,21 @@
         .catch(() => { /* el puente puede no estar; el resto del panel sigue funcionando */ });
       loadStructure(emmetClassesChk.checked); // pestaña Estructura: emmet de la sección del elemento
       infoMdEl.textContent = guessContentFile();
-      textarea.value = originalClasses;
+      textarea.value = displayClasses(originalClasses); // componentes conocidos → nombre(…)
+      originalClasses = textarea.value;
+      const shownAtOpen = textarea.value;
       syncHighlight();
+      updateCompHint();
+      // Si el mapa de componentes llega después (primera carga), re-pintar colapsado
+      // sin pisar lo que el usuario haya escrito mientras tanto
+      loadComponents().then(() => {
+        if (currentTarget === el && textarea.value === shownAtOpen) {
+          textarea.value = displayClasses(el.getAttribute('class') || '');
+          originalClasses = textarea.value;
+          syncHighlight();
+          updateCompHint();
+        }
+      });
       textarea.focus();
       showPanel();
       showTab('estilo'); // al seleccionar un elemento nuevo, siempre se abre en Estilo
@@ -515,8 +646,15 @@
     // endpoint manual en el puente.)
 
     textarea.addEventListener('input', () => {
-      if (currentTarget) currentTarget.className = textarea.value;
+      applyLivePreview();
       syncHighlight();
+      updateCompHint();
+    });
+
+    // Clic o flechas sobre un componente colapsado nombre(…) → se despliega
+    textarea.addEventListener('click', expandComponentAtCaret);
+    textarea.addEventListener('keyup', (e) => {
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) expandComponentAtCaret();
     });
 
     textarea.addEventListener('scroll', () => {
@@ -526,8 +664,9 @@
 
     btnUndo.addEventListener('click', () => {
       textarea.value = originalClasses;
-      if (currentTarget) currentTarget.className = originalClasses;
+      applyLivePreview();
       syncHighlight();
+      updateCompHint();
     });
 
     btnCopy.addEventListener('click', () => {
@@ -557,14 +696,29 @@
             if (currentTarget) currentTarget.setAttribute('data-dv', currentDv);
             if (currentTarget) refEl.textContent = shortLabel(currentTarget);
           }
-          if (result.inRange || currentInRange) {
-            showToast('Guardado en disco — plantilla compartida: afecta a todos los elementos del bucle', 'vi-toast success');
-          } else if (result.assignedDv) {
-            showToast('Guardado en disco · data-dv=' + result.assignedDv + ' fijado automáticamente', 'vi-toast success');
-          } else {
-            showToast('Guardado en disco', 'vi-toast success');
+          // v0.12.0: operaciones de clases componente (nombre(…), nombre(eliminar)…)
+          const comps = Array.isArray(result.components)
+            ? result.components.filter(c => c.action !== 'collapsed')
+            : [];
+          const parts = [];
+          if (result.inRange || currentInRange) parts.push('plantilla compartida: afecta a todos los elementos del bucle');
+          else if (result.assignedDv) parts.push('data-dv=' + result.assignedDv + ' fijado automáticamente');
+          for (const c of comps) {
+            if (c.action === 'created') parts.push(`componente ${c.name} creado (${c.usage || 0} uso${c.usage === 1 ? '' : 's'} en la web)`);
+            else if (c.action === 'updated') parts.push(`componente ${c.name} actualizado — afecta a ${c.usage || 0} elemento${c.usage === 1 ? '' : 's'}`);
+            else if (c.action === 'deleted') parts.push(`componente ${c.name} eliminado del CSS` + (c.usage ? ` — quedan ${c.usage} elemento${c.usage === 1 ? '' : 's'} con la clase pero sin estilo` : ''));
           }
-          originalClasses = newClasses;
+          showToast(parts.length ? 'Guardado en disco · ' + parts.join(' · ') : 'Guardado en disco', 'vi-toast success');
+          if (comps.length) await loadComponents(); // refrescar el mapa (creado/borrado)
+          if (result.savedClasses !== undefined) {
+            // lo que quedó en el layout, otra vez colapsado para mostrar: nombre(…)
+            textarea.value = displayClasses(result.savedClasses);
+            originalClasses = textarea.value;
+          } else {
+            originalClasses = newClasses;
+          }
+          syncHighlight();
+          updateCompHint();
         } else {
           showToast('Error: ' + (result.error || 'desconocido'));
         }

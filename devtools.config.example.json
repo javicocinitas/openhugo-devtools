@@ -10,5 +10,8 @@
     "vars": {
       "permalink": ".RelPermalink"
     }
+  },
+  "components": {
+    "css": "assets/css/main.css"
   }
 }

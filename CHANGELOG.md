@@ -2,6 +2,20 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.12.0] - 2026-12-16
+
+### Añadido
+- **Clases componente `nombre(clases)` en el editor de clases del panel.** Escribes `boton(px-6 py-2 rounded-full bg-brand-600)` en las clases de cualquier elemento y, al guardar, el puente crea (o actualiza) `@utility boton { @apply px-6 py-2 …; }` en el CSS de componentes (por defecto `assets/css/main.css`, configurable con `components.css` en `devtools.config.json`) y en el `class` del layout sólo queda `boton`. Al ser un `@utility` de Tailwind v4, el cambio afecta automáticamente a **todos** los elementos que usan el componente, y se previsualiza al instante con el `tailwind-browser.js` de dev.
+- **Colapsado `nombre(…)` en el panel:** los componentes conocidos (leídos con el nuevo `GET /components`) se muestran colapsados como `boton(…)` en el editor de clases. **Un clic encima (o las flechas del teclado sobre él) lo despliega** dentro del paréntesis (`boton(px-6 py-2 …)`) en el mismo editor, con el caret dentro; editas las clases y Guardar actualiza el `@apply` del `@utility`. Al guardar, el panel vuelve a pintar todo colapsado. La preview en vivo sustituye `boton(…)` por `boton` y `boton(clases)` por las clases sueltas, así se ve el resultado real al instante.
+- **`nombre(eliminar)` / `nombre(borrar)` / `nombre(delete)` dentro del paréntesis:** al guardar borra el bloque `@utility` del CSS y quita la clase del elemento actual. La respuesta trae `usage` (cuántos elementos siguen llevando la clase) y el toast avisa si quedan elementos con la clase pero sin estilo.
+- `nombre()` vacío o `nombre(…)` al guardar = sólo colapsar, el CSS no se toca.
+- Nuevo endpoint **`GET /components`** → `{ ok, cssFile, cssExists, components: [{ name, classes, usage }] }` (lee los `@utility` y sus `@apply`, y cuenta usos en `layouts/**`).
+- `POST /save` ahora acepta la sintaxis `nombre(...)` en `newClasses` y responde con campos nuevos: `savedClasses` (lo escrito en el `class` del layout), `components` (`[{ name, action: created|updated|deleted|collapsed, classes?, usage }]`) y `cssFile`. Guardas: nombre `[A-Za-z][A-Za-z0-9_-]{0,63}` sin dos puntos (las variantes van fuera: `hover:boton`), sin paréntesis anidados ni sueltos, sin `" ' < > & { } ; \` dentro del paréntesis, nombre duplicado en la misma lista → 400. El CSS se escribe **antes** que el layout: si falla la operación de componentes, no se modifica ningún archivo; si falla el layout, el CSS ya quedó actualizado (el componente en sí es válido igualmente). El CSS resultante se valida con llaves balanceadas.
+- El resaltado del editor de clases colorea `nombre(` y `)` en naranja (`cls-component`), las clases internas por categoría como siempre, y la elipsis colapsada en gris itálica; hay una pista (`vi-comp-hint`) cuando el elemento seleccionado usa un componente.
+
+### Tests
+- 13 tests nuevos (`test/components.test.js`): parseo de la sintaxis (upsert/colapso/borrado/errores), upsert/list/remove de `@utility` con llaves balanceadas, conteo de usos, y end-to-end con el bridge real: crear/actualizar/colapsar/eliminar componente vía `/save` (layout y CSS correctos, `usage` contado, errores 400/404 sin tocar ningún archivo) y `GET /components`. 85 tests en total, todos en verde.
+
 ## [0.11.1] - 2026-12-15
 
 ### Corregido

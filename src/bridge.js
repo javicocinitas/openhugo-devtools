@@ -22,6 +22,19 @@
  *                                                              data-dv a raíces nuevas (tras ---) y crea las
  *                                                              variables nuevas en el .md de content/
  *            GET /content-list · GET /content-file?path=… · GET /content (editor) · GET /health
+ *            GET /components      → [{ name, classes, usage }] leídos de los @utility del CSS
+ *                                  de componentes (components.css en devtools.config.json,
+ *                                  por defecto assets/css/main.css)
+ *
+ * CLASES COMPONENTE (v0.12.0): dentro de newClasses de /save se admite la
+ * sintaxis `nombre(clases)` → crea/actualiza `@utility nombre { @apply …; }`
+ * en el CSS de componentes y deja en el layout sólo `nombre`. Formas:
+ *   nombre(px-6 py-2)      crea/actualiza el componente; layout: class="… nombre"
+ *   nombre() / nombre(…)   sólo colapsa (el CSS no se toca)
+ *   nombre(eliminar)       borra el @utility del CSS y quita la clase del elemento
+ * La respuesta de /save trae `components` [{ name, action, classes?, usage }],
+ * `savedClasses` (lo escrito en el class) y `cssFile`. Si falla la operación de
+ * CSS no se escribe el layout (y viceversa: el layout sólo se escribe tras el CSS).
  *
  * Estrategia QUIRÚRGICA: localiza el elemento con cheerio + sourceCodeLocationInfo
  * (offsets de parse5) y reemplaza SOLO el atributo class en el texto original.
@@ -64,6 +77,15 @@ const {
   templatesBalanced,
   insertVarsIntoMarkdown
 } = require('./structure.js');
+const {
+  parseComponentTokens,
+  findUtilityBlocks,
+  listComponents,
+  upsertComponent,
+  removeComponent,
+  bracesBalanced,
+  countClassUsageInHtml
+} = require('./components.js');
 
 const HOST = '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -117,6 +139,29 @@ function listLayoutFiles(layoutsDir) {
     }
   })(layoutsDir);
   return out.sort();
+}
+
+/** Ruta del CSS de componentes relativa a la raíz del proyecto (para mensajes/respuestas). */
+function cssRelPath(layoutsDir, componentsCss) {
+  return path.relative(path.dirname(layoutsDir), componentsCss).split(path.sep).join('/');
+}
+
+/**
+ * Cuántos elementos de layouts/** llevan `name` como token entero de class.
+ * override: { file, html } para contar con el contenido NUEVO del archivo que
+ * se acaba de editar (en lugar de releerlo de disco).
+ */
+function countClassUsage(layoutsDir, name, override) {
+  let count = 0;
+  for (const file of listLayoutFiles(layoutsDir)) {
+    let html;
+    if (override && override.file === file) html = override.html;
+    else {
+      try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    }
+    count += countClassUsageInHtml(html, name);
+  }
+  return count;
 }
 
 /**
@@ -438,7 +483,7 @@ function insertHtmlAt(html, node, fragment, position = 'append') {
 /* compartidas sólo se guardan las clases (inRange: true).             */
 /* ------------------------------------------------------------------ */
 
-async function handleSave(req, res, layoutsDir) {
+async function handleSave(req, res, layoutsDir, componentsCss) {
   let body;
   try {
     body = JSON.parse(await readBody(req));
@@ -468,8 +513,17 @@ async function handleSave(req, res, layoutsDir) {
     ? selector.replace(/^main(:nth-child\(\d+\))?\s*>\s*/, '')
     : '';
 
-  const safeClasses = newClasses.trim().replace(/"/g, '&quot;');
-  const classAttr = 'class="' + safeClasses + '"';
+  // Clases componente (v0.12.0): `nombre(clases)` dentro de newClasses crea/actualiza
+  // el @utility en el CSS de componentes y en el layout sólo queda `nombre`.
+  // nombre(…)/nombre() = colapsar; nombre(eliminar|borrar|delete) = borrar el @utility
+  // y quitar la clase del elemento. Si el parseo falla → 400 y no se toca nada.
+  const parsed = parseComponentTokens(newClasses);
+  if (parsed.error) {
+    return sendJson(res, 400, { ok: false, error: parsed.error });
+  }
+  const layoutClasses = parsed.layoutTokens.join(' ');
+  const compOps = parsed.ops;
+  const classAttr = 'class="' + layoutClasses.replace(/"/g, '&quot;') + '"';
   // Los comentarios Hugo {{/* */}} no cuentan como plantillas (el marcador dv-next los usa)
   const countTemplates = (s) => (stripHugoComments(s).match(/\{\{/g) || []).length;
 
@@ -579,11 +633,61 @@ async function handleSave(req, res, layoutsDir) {
       return sendJson(res, 500, { ok: false, error: 'Abortado: cambiaría las plantillas Hugo. Archivo no modificado.' });
     }
 
+    // Operaciones de componentes sobre el CSS ANTES de escribir el layout:
+    // si alguna falla, no se modifica ningún archivo (layout ni CSS).
+    const realOps = compOps.filter(o => o.action === 'upsert' || o.action === 'delete');
+    let componentResults = null;
+    if (realOps.length) {
+      let cssText = '';
+      try { cssText = fs.readFileSync(componentsCss, 'utf8'); } catch { cssText = ''; }
+      const results = [];
+      for (const op of realOps) {
+        if (op.action === 'upsert') {
+          const existed = listComponents(cssText).some(c => c.name === op.name);
+          const r = upsertComponent(cssText, op.name, op.classes);
+          if (!bracesBalanced(r.css)) {
+            return sendJson(res, 500, { ok: false, error: 'Abortado: el CSS de componentes quedaría desbalanceado. Nada modificado.' });
+          }
+          cssText = r.css;
+          results.push({ name: op.name, action: existed ? 'updated' : 'created', classes: op.classes });
+        } else { // delete
+          const r = removeComponent(cssText, op.name);
+          if (!r.found) {
+            return sendJson(res, 404, {
+              ok: false,
+              error: `No existe el componente "${op.name}" en ${cssRelPath(layoutsDir, componentsCss)} — nada que borrar. Nada modificado.`
+            });
+          }
+          cssText = r.css;
+          results.push({ name: op.name, action: 'deleted' });
+        }
+      }
+      try {
+        fs.mkdirSync(path.dirname(componentsCss), { recursive: true });
+        fs.writeFileSync(componentsCss, cssText, 'utf8');
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: `No se pudo escribir el CSS de componentes (${cssRelPath(layoutsDir, componentsCss)}): ${err.message}. Layout no modificado.` });
+      }
+      componentResults = results;
+    }
+
     try {
       fs.writeFileSync(file, output, 'utf8');
     } catch (err) {
       return sendJson(res, 500, { ok: false, error: `No se pudo escribir el archivo: ${err.message}` });
     }
+
+    // Info de componentes para el panel: acción efectiva + cuántos elementos usan
+    // el nombre DESPUÉS de esta escritura (cuenta con el output nuevo del archivo)
+    const componentsInfo = compOps.map(o => {
+      const applied = componentResults && componentResults.find(r => r.name === o.name);
+      return {
+        name: o.name,
+        action: applied ? applied.action : o.action, // upsert→created/updated, delete, collapsed
+        ...(o.classes ? { classes: o.classes } : {}),
+        usage: countClassUsage(layoutsDir, o.name, { file, html: output })
+      };
+    });
 
     return sendJson(res, 200, {
       ok: true,
@@ -595,6 +699,9 @@ async function handleSave(req, res, layoutsDir) {
       inRange,
       matchCount,
       newClasses,
+      savedClasses: layoutClasses, // lo que quedó escrito en el atributo class del layout
+      components: componentsInfo, // v0.12.0: operaciones de clases componente
+      cssFile: cssRelPath(layoutsDir, componentsCss),
       message: matchCount > 1
         ? `Clase actualizada (afecta a ${matchCount} elementos de la página)`
         : 'Clase actualizada y guardada en disco'
@@ -611,6 +718,36 @@ async function handleSave(req, res, layoutsDir) {
   return sendJson(res, 404, {
     ok: false,
     error: `No se encontró el elemento: ${selector}[${idx}] en ningún layout`
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoint GET /components (v0.12.0)                                 */
+/*                                                                    */
+/* Lista los @utility del CSS de componentes con sus clases (@apply)   */
+/* y cuántos elementos de layouts/** usan cada nombre. El panel usa    */
+/* esto para pintar los componentes colapsados como nombre(…) y para  */
+/* desplegarlos al hacer clic.                                         */
+/* ------------------------------------------------------------------ */
+
+function handleComponents(req, res, layoutsDir, componentsCss) {
+  let cssText = '';
+  let cssExists = true;
+  try {
+    cssText = fs.readFileSync(componentsCss, 'utf8');
+  } catch {
+    cssExists = false; // sin CSS todavía: lista vacía (los saves lo crearán)
+  }
+  const components = listComponents(cssText).map(c => ({
+    name: c.name,
+    classes: c.classes,
+    usage: countClassUsage(layoutsDir, c.name)
+  }));
+  sendJson(res, 200, {
+    ok: true,
+    cssFile: cssRelPath(layoutsDir, componentsCss),
+    cssExists,
+    components
   });
 }
 
@@ -1398,9 +1535,11 @@ function serveFile(req, res, absPath, contentType) {
 /* Servidor HTTP (exportable para tests)                               */
 /* ------------------------------------------------------------------ */
 
-function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetVars, port = 3000, host = HOST }) {
+function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetVars, componentsCss, port = 3000, host = HOST }) {
   const staticDirAbs = staticDir || path.resolve(path.dirname(layoutsDir), 'static');
   const contentDirAbs = contentDir || path.resolve(path.dirname(layoutsDir), 'content');
+  // CSS de componentes (v0.12.0): por defecto assets/css/main.css junto a layouts/
+  const componentsCssAbs = componentsCss || path.resolve(path.dirname(layoutsDir), 'assets', 'css', 'main.css');
   const backups = new Map(); // rel path → contenido previo (null = no existía) para /undo-markdown
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${host}:${port}`);
@@ -1417,7 +1556,7 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetV
     }
 
     if (req.method === 'POST' && url.pathname === '/save') {
-      await handleSave(req, res, layoutsDir);
+      await handleSave(req, res, layoutsDir, componentsCssAbs);
       return;
     }
 
@@ -1487,6 +1626,11 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetV
     if (req.method === 'GET' && VENDOR_FILES[url.pathname]) {
       const v = VENDOR_FILES[url.pathname];
       return serveFile(req, res, v.file, v.type);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/components') {
+      handleComponents(req, res, layoutsDir, componentsCssAbs);
+      return;
     }
 
     if (req.method === 'GET' && url.pathname === '/health') {
@@ -1561,7 +1705,14 @@ module.exports = {
   matchIntoFragment: matchDvIntoFragment,
   tplCounts,
   templatesBalanced,
-  insertVarsIntoMarkdown
+  insertVarsIntoMarkdown,
+  parseComponentTokens,
+  findUtilityBlocks,
+  listComponents,
+  upsertComponent,
+  removeComponent,
+  bracesBalanced,
+  countClassUsageInHtml
 };
 
 if (require.main === module) {
@@ -1569,17 +1720,22 @@ if (require.main === module) {
   const port = Number(process.env.DEVTOOLS_PORT || 3000);
   let emmetSnippets = {};
   let emmetVars = {};
+  let componentsCss; // v0.12.0: components.css en devtools.config.json (default assets/css/main.css)
   try {
     const cfg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'devtools.config.json'), 'utf8'));
     emmetSnippets = (cfg.emmet && cfg.emmet.snippets) || {};
     emmetVars = (cfg.emmet && cfg.emmet.vars) || {};
-  } catch { /* sin config de emmet */ }
+    if (cfg.components && typeof cfg.components.css === 'string' && cfg.components.css.trim()) {
+      componentsCss = path.resolve(projectRoot, cfg.components.css);
+    }
+  } catch { /* sin config */ }
   createBridge({
     layoutsDir: path.join(projectRoot, 'layouts'),
     staticDir: path.join(projectRoot, 'static'),
     contentDir: path.join(projectRoot, 'content'),
     emmetSnippets,
     emmetVars,
+    componentsCss,
     port
   }).catch(err => {
     if (err.code === 'EADDRINUSE') {

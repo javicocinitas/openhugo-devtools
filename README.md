@@ -9,12 +9,15 @@ Inspector visual quirúrgico para proyectos **Hugo** (pensado para trabajar con 
 ```
 Navegador ──clic en elemento──▶ visual-inspector.js (Shadow DOM)
                                         │ POST /save         { filePath, dv?, selector, index, newClasses }
+                                          │   (newClasses admite clases componente `nombre(clases)` → @utility en el CSS)
                                          │                     → si el elemento no tiene data-dv (y no está en {{ range }}),
                                          │                       se le fija automáticamente al guardar (assignedDv en la respuesta)
                                         │ POST /assign-id    { filePath, dv?, selector, index } → fija data-dv="N" (endpoint manual; el panel ya no lo usa)
                                         │ POST /insert-html  { filePath, dv?, selector, index, html, position }
                                         │ POST /delete       { filePath, dv?, selector, index }
                                         │ POST /save-markdown { filePath, markdown }   (content/**/*.md)
+                                          │ GET /components      → [{ name, classes, usage }] de los @utility del CSS de
+                                          │                       componentes (components.css, default assets/css/main.css)
                                         │ POST /emmet         { abbreviation } → HTML expandido (soporta =variable)
                                          │ POST /structure     { filePath, dv?, selector, index } → emmet de la sección del elemento
                                          │ POST /structure-apply { filePath, dv?, selector, index, rootDv?, abbreviation, contentFile? }
@@ -69,7 +72,7 @@ Atajos de teclado: **`Alt+E`** (⌥E en Mac) **activa/desactiva el modo inspecci
 
 ## Panel: 360×600 con tema oscuro, dos pestañas y cabecera de acciones
 
-- **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo editor oscuro, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente).
+- **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo editor oscuro, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente). Las **clases componente** (`nombre(clases)`, ver abajo) se muestran colapsadas como `nombre(…)`: un clic encima las despliega para editarlas.
 - **Estructura**: mapa Emmet de la sección del elemento seleccionado + editor (ver abajo).
 
 Cabecera fija: referencia corta del elemento (`section`, `h1#hero` — sin `data-dv`, que es identidad interna: viaja en el payload y en el JSON de Copiar ref pero no en la UI) y tres botones pequeños:
@@ -87,6 +90,31 @@ Cada elemento puede llevar `data-dv="N"`: N numérico, **único por archivo** y 
 - Guardas: `data-dv` duplicado en un archivo → 400 (también al auto-asignar en `/save`). Elemento dentro de `{{ range }}/{{ if }}/{{ with }}` → no lleva `data-dv` estático (se repetiría en el DOM): `/assign-id` devuelve 409, y en `/save` ahí sólo se guardan las clases (`assignedDv: null`, `inRange: true`).
 - **Elementos dentro de `{{ range }}` (plantillas compartidas):** el panel consulta `POST /locate` al seleccionar y muestra un aviso ámbar ("dentro de {{ range }}…"), y el JSON de **Copiar ref** incluye `inRange: true` (nunca llevará `data-dv` ahí). Regla de trabajo: los textos/url/clases por instancia viven en el `.md` de `content/` (edítalos con la pestaña ✎ Textos); cambiar la plantilla en el layout afecta a **todos** los elementos del bucle (al guardar clases sobre una plantilla compartida, el toast lo avisa).
 - Auditar: `grep -o 'data-dv="[0-9]*"' layouts/**/*.html` y `grep -o 'dv-next=[0-9]*' layouts/**/*.html` (el marcador es comentario Hugo, no se renderiza).
+
+## Clases componente: `nombre(clases)`
+
+Además de las clases sueltas de Tailwind, el editor de clases del panel admite **clases componente** con la sintaxis `nombre(clases)`. Al guardar, el puente crea (o actualiza) en el CSS de componentes — por defecto `assets/css/main.css`, configurable con `components.css` en `devtools.config.json` — un `@utility` de Tailwind v4:
+
+```css
+@utility boton {
+  @apply px-6 py-2 rounded-full bg-brand-600 text-white font-semibold;
+}
+```
+
+y en el `class` del layout sólo queda `boton`. Al ser un `@utility`, el cambio afecta automáticamente a **todos los elementos** que usan el componente, y en dev se previsualiza al instante (el `main.css` se inyecta en vivo con `tailwind-browser.js`).
+
+| Escribes en el editor de clases | Al guardar pasa… |
+|---|---|
+| `boton(px-6 py-2 rounded-full)` en un elemento | crea `@utility boton` en el CSS + el `class` queda `boton` |
+| clic en `boton(…)` (colapsado) | se despliega a `boton(px-6 py-2 …)` en el mismo editor, con el caret dentro |
+| editas dentro del paréntesis + Guardar | actualiza el `@apply` del `@utility` → cambian todos los elementos con `boton` |
+| `boton(…)` / `boton()` sin tocar | sólo colapsa a `boton`; el CSS no se modifica |
+| `boton(eliminar)` (también `borrar`/`delete`) | borra el `@utility` del CSS y quita la clase del elemento; el toast avisa si otros elementos siguen llevando la clase (`usage`) |
+
+- En el panel, los componentes conocidos (vía `GET /components`) se pintan colapsados como `nombre(…)` en naranja; un clic encima (o las flechas sobre él) los despliega. La preview en vivo sustituye `nombre(…)` → `nombre` y `nombre(clases)` → las clases sueltas.
+- `POST /save` responde con `savedClasses` (lo escrito en el `class`), `components: [{ name, action: created|updated|deleted|collapsed, classes?, usage }]` y `cssFile`. Si falla la operación sobre el CSS, no se escribe el layout (y viceversa).
+- Guardas: el nombre es `[A-Za-z][A-Za-z0-9_-]{0,63}` sin dos puntos (las variantes van fuera: `hover:boton` funciona como clase aparte, pero `hover:boton(...)` se rechaza), sin paréntesis anidados ni sueltos, sin `" ' < > & { } ; \` dentro del paréntesis, y un mismo nombre no puede aparecer dos veces en la misma lista (400). El CSS resultante se valida con llaves balanceadas.
+- Los componentes viven en el CSS, no en los layouts: quitar `boton` de un elemento no borra el `@utility` (usa `boton(eliminar)` para eso).
 
 ## Estructura (Emmet): mapa y editor de la web por secciones
 
