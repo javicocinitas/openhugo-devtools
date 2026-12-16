@@ -267,6 +267,18 @@
     return (knownClasses.has(base) || knownClasses.has(tok)) && variants.every(v => knownVariants.has(v));
   }
 
+  // Un token sólo se marca como inválido cuando está TERMINADO: con espacio antes
+  // y (espacio después O el caret ya salió del token). Mientras se escribe al final
+  // (sin espacio detrás y con el caret dentro) no se marca: se valida al dejar un
+  // espacio después o al mover el caret fuera del token.
+  function tokenComplete(text, start, end, caret) {
+    const beforeOk = start === 0 || /\s/.test(text[start - 1]);
+    const afterOk = end < text.length
+      ? /\s/.test(text[end])
+      : (caret == null || caret < start); // al final del texto: terminado sólo si el caret ya salió
+    return beforeOk && afterOk;
+  }
+
   // Distancia de edición (para "¿quizás …?")
   function levenshtein(a, b) {
     a = String(a); b = String(b);
@@ -529,7 +541,7 @@
 
     // Tokenizador que respeta paréntesis: `boton(px-6 py-2)` es UN token;
     // un paréntesis suelto (m[3]) se pinta tal cual para no romper el alineado.
-    function renderHighlight(text) {
+    function renderHighlight(text, caret) {
       const re = /(\s+)|([^\s()]+(?:\([^()]*\))?)|([()])/g;
       let m;
       let html = '';
@@ -541,6 +553,8 @@
         if (cm) {
           // componente: nombre( … ) — nombre en naranja, interior coloreado por categoría
           const inner = cm[2].trim();
+          // sólo se validan las clases internas si el token nombre(…) está terminado
+          const complete = tokenComplete(text, m.index, m.index + tok.length, caret);
           html += `<span class="cls-component">${escapeHtml(cm[1])}(</span>`;
           if (inner === '' || /^(…|\.\.\.)$/.test(inner)) {
             html += `<span class="cls-ellipsis">${escapeHtml(inner === '' ? '…' : inner)}</span>`;
@@ -549,7 +563,7 @@
             for (const cls of inner.split(/\s+/)) {
               if (!cls) continue;
               const { variant, base, cat } = classCategory(cls);
-              const bad = isTokenValid(cls) ? '' : ' cls-invalid';
+              const bad = (complete && !isTokenValid(cls)) ? ' cls-invalid' : '';
               parts.push((variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
                          `<span class="${cat}${bad}">${escapeHtml(base)}</span>`);
             }
@@ -558,7 +572,10 @@
           html += `<span class="cls-component">)</span>`;
         } else {
           const { variant, base, cat } = classCategory(tok);
-          const bad = isTokenValid(tok) ? '' : ' cls-invalid'; // v0.13.0: typos subrayados
+          // v0.13.0: typos subrayados, pero sólo cuando el token está terminado
+          // (espacio antes y después, o el caret ya salió); mientras se escribe no se marca
+          const complete = tokenComplete(text, m.index, m.index + tok.length, caret);
+          const bad = (complete && !isTokenValid(tok)) ? ' cls-invalid' : '';
           html += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
                   `<span class="${cat}${bad}">${escapeHtml(base)}</span>`;
         }
@@ -568,7 +585,7 @@
     }
 
     function syncHighlight() {
-      renderHighlight(textarea.value);
+      renderHighlight(textarea.value, textarea.selectionStart);
       highlightEl.scrollTop = textarea.scrollTop;
       highlightEl.scrollLeft = textarea.scrollLeft;
     }
@@ -590,16 +607,21 @@
     }
 
     // v0.13.0 — pista de typos: "X no existe — ¿quizás Y?" (la clase conocida más parecida)
-    function invalidTokensIn(text) {
+    //Sólo tokens terminados (espacio antes y después, o caret fuera): mientras se escribe no se avisa
+    function invalidTokensIn(text, caret) {
       const out = [];
       const re = /(\s+)|([^\s()]+(?:\([^()]*\))?)|([()])/g;
       let m;
-      while ((m = re.exec(String(text))) !== null) {
+      text = String(text);
+      while ((m = re.exec(text)) !== null) {
         if (m[1] !== undefined || m[3] !== undefined) continue;
         const tok = m[2];
+        if (!tokenComplete(text, m.index, m.index + tok.length, caret)) continue; // aún se está escribiendo
         const cm = tok.match(/^([A-Za-z][A-Za-z0-9_-]*)\(([^()]*)\)$/);
         if (cm) {
-          for (const cls of cm[2].trim().split(/\s+/)) {
+          const inner = cm[2].trim();
+          if (inner === '' || /^(…|\.\.\.)$/.test(inner)) continue; // componente colapsado: nada que validar dentro
+          for (const cls of inner.split(/\s+/)) {
             if (cls && !isTokenValid(cls)) out.push(cls);
           }
         } else if (!isTokenValid(tok)) {
@@ -610,7 +632,7 @@
     }
 
     function updateTypoHint() {
-      const inv = invalidTokensIn(textarea.value);
+      const inv = invalidTokensIn(textarea.value, textarea.selectionStart);
       if (!inv.length) { typoHintEl.style.display = 'none'; typoHintEl.textContent = ''; return; }
       const first = inv[0];
       const base = first.split(':').pop();

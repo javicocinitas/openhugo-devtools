@@ -45,6 +45,7 @@ test('GET /visual-inspector.js v0.13: autocompletado con Tab y aviso de typos (s
   assert.ok(text.includes('no existe — ¿quizás'), 'mensaje de sugerencia de corrección');
   assert.ok(text.includes('levenshtein'), 'distancia de edición para la sugerencia');
   assert.ok(text.includes('isTokenValid'), 'validación de token (componente/valor arbitrario/variantes)');
+  assert.ok(text.includes('tokenComplete'), 'un token sólo se marca como inválido cuando está terminado (espacio antes y después, o caret fuera)');
   // sin overlays nuevos: no hay dropdown de autocompletado
   assert.ok(!text.includes('vi-autocomplete'), 'sin dropdown de autocompletado');
   assert.ok(!text.includes('vi-suggest'), 'sin lista flotante de sugerencias');

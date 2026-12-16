@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.1] - 2026-12-16
+
+### Corregido
+- **Los typos ya no marcan una clase mientras se está escribiendo.** Un token sólo se subraya (`cls-invalid`) y sale en la pista «¿quizás …?» cuando está **terminado**: con espacio antes y espacio después, o con el caret fuera del token. Al escribir al final (sin espacio detrás) ya no aparece el subrayado prematuro; se valida en cuanto se deja un espacio o se mueve el caret. Las clases internas de un componente colapsado `nombre(…)` nunca se marcan (antes la elipsis `…` podía colarse en la pista).
+
+### Tests
+- `test/class-editor.test.js` cubre `tokenComplete`. Verificado E2E en navegador real: token incompleto al final sin espacio → sin marca; con espacio después → subrayado + «¿quizás text-sky-500?»; caret fuera del token → marcado; `caja(…)` nunca marcado; clase válida nueva (`underline`) sin espacio → sin marca. 86 tests en verde.
+
 ## [0.13.0] - 2026-12-16
 
 ### Añadido
