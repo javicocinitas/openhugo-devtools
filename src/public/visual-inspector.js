@@ -175,12 +175,123 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Autocompletado con Tab + aviso de typos (v0.13.0)                   */
+  /*                                                                     */
+  /* Sin dropdowns: Tab completa el token actual con clases que ya existen */
+  /* en la web (CSS compilado linkado + reglas vivas de tailwind-browser) */
+  /* + componentes + variantes fijas; Tab repetido cicla. Las clases que  */
+  /* no generan regla en el build se subrayan en rojo tenue y la pista */
+  /* sugiere la más parecida ("¿quizás …?").                            */
+  /* ------------------------------------------------------------------ */
+
+  // Variantes fijas conocidas (van delante, con ":"); la validación las
+  // acepta si aparecen como prefijo de alguna clase del build o de esta lista.
+  const VARIANTS = [
+    'sm', 'md', 'lg', 'xl', '2xl', 'hover', 'focus', 'focus-visible', 'focus-within',
+    'active', 'visited', 'disabled', 'enabled', 'first', 'last', 'only', 'odd', 'even',
+    'dark', 'group-hover', 'group-focus', 'peer-hover', 'peer-checked', 'peer-focus',
+    'max-sm', 'max-md', 'max-lg', 'max-xl', 'max-2xl', 'print', 'rtl', 'ltr',
+    'motion-safe', 'motion-reduce', 'inverted-colors', 'starting'
+  ];
+
+  let knownClasses = new Set();   // clases que existen de verdad en el build (del CSS de la página)
+  let knownVariants = new Set(VARIANTS);
+  let knownRefreshTimer = null;
+  let panelIsOpen = () => false;     // lo fija buildUI
+  let onKnownRefreshed = () => {};  // lo fija buildUI (re-pintar resaltado + pista)
+
+  // Token (clase) donde está el caret: { start, end, token }
+  // Los paréntesis delimitan también (dentro de nombre(…) se autocompleta la clase interna)
+  function currentToken(text, pos) {
+    const before = String(text).slice(0, pos);
+    const partial = (before.match(/[^\s()]*$/) || [''])[0];
+    const start = pos - partial.length;
+    const rest = (String(text).slice(pos).match(/^[^\s()]*/) || [''])[0];
+    return { start, end: pos + rest.length, token: String(text).slice(start, pos + rest.length) };
+  }
+
+  // Deshace el escape CSS de los selectores (.sm\:text-6xl → sm:text-6xl)
+  function unescapeClass(s) {
+    return s.replace(/\\(.)/g, '$1');
+  }
+
+  // Clases de todas las hojas de estilo accesibles (link compilado + style vivo de tailwind-browser)
+  function classesFromCssRules() {
+    const set = new Set();
+    const scanRules = (rules) => {
+      for (const rule of rules) {
+        if (rule.selectorText) {
+          const re = /\.((?:\\.|[A-Za-z0-9_-])+)/g;
+          let m;
+          while ((m = re.exec(rule.selectorText)) !== null) set.add(unescapeClass(m[1]));
+        }
+        if (rule.cssRules) { try { scanRules(rule.cssRules); } catch { /* cross-origin */ } }
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      try { scanRules(sheet.cssRules); } catch { /* cross-origin */ }
+    }
+    for (const sheet of (document.adoptedStyleSheets || [])) {
+      try { scanRules(sheet.cssRules); } catch { /* no legible */ }
+    }
+    return set;
+  }
+
+  function refreshKnownClasses() {
+    knownClasses = classesFromCssRules();
+    knownVariants = new Set(VARIANTS);
+    for (const c of knownClasses) {
+      const parts = c.split(':');
+      for (let i = 1; i < parts.length; i++) knownVariants.add(parts.slice(0, i).join(':'));
+    }
+  }
+
+  function scheduleKnownRefresh() {
+    clearTimeout(knownRefreshTimer);
+    knownRefreshTimer = setTimeout(() => {
+      refreshKnownClasses();
+      if (panelIsOpen()) onKnownRefreshed();
+    }, 200);
+  }
+
+  // ¿El token genera regla en el build? (componente nombre(…) y valor arbitrario […] → válidos por sintaxis)
+  function isTokenValid(tok) {
+    if (!tok) return true;
+    if (tok.includes('(')) return true;
+    if (tok.includes('[')) return true;
+    if (componentsMap[tok] !== undefined) return true;
+    const parts = tok.split(':');
+    const base = parts[parts.length - 1];
+    if (!base) return true; // sólo se ha escrito la variante (p.ej. "sm:")
+    const variants = parts.slice(0, -1);
+    return (knownClasses.has(base) || knownClasses.has(tok)) && variants.every(v => knownVariants.has(v));
+  }
+
+  // Distancia de edición (para "¿quizás …?")
+  function levenshtein(a, b) {
+    a = String(a); b = String(b);
+    const prev = new Array(b.length + 1);
+    for (let j = 0; j <= b.length; j++) prev[j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      let last = prev[0];
+      prev[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const tmp = prev[j];
+        prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, last + (a[i - 1] === b[j - 1] ? 0 : 1));
+        last = tmp;
+      }
+    }
+    return prev[b.length];
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Shadow DOM y UI                                                    */
   /* ------------------------------------------------------------------ */
 
   function buildUI() {
     console.log('[visual-inspector] buildUI iniciado');
     loadComponents(); // v0.12.0: mapa de componentes (@utility) para pintar nombre(…)
+    refreshKnownClasses(); // v0.13.0: set de clases reales del build (para Tab y typos)
 
     const host = document.createElement('div');
     host.id = HOST_CLASS;
@@ -268,6 +379,8 @@
       .vi-warn { display: none; font-size: 11px; color: #fbbf24; line-height: 1.4; }
       .vi-hint { display: none; font-size: 11px; color: #64748b; line-height: 1.4; }
       .vi-hint b { color: #fb923c; font-weight: 700; }
+      #vi-typo-hint { color: #f87171; }
+      .cls-invalid { text-decoration: underline wavy #f87171 1px; text-underline-offset: 3px; }
       .vi-tabs { display: flex; gap: 4px; border-bottom: 1px solid #1e293b; margin-top: 4px; }
       .vi-tab { flex: 1; padding: 6px 10px; font-size: 12px; font-weight: 600; background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer; color: #94a3b8; }
       .vi-tab:hover { color: #e2e8f0; }
@@ -318,6 +431,7 @@
           <textarea class="vi-textarea" id="vi-classes" spellcheck="false"></textarea>
         </div>
           <div class="vi-hint" id="vi-comp-hint">clic en <b>nombre(…)</b> para desplegar y editar el componente — el cambio afecta a todos los elementos que lo usan</div>
+          <div class="vi-hint" id="vi-typo-hint"></div>
           <div class="vi-actions">
             <button class="vi-btn" id="vi-undo">Deshacer</button>
             <button class="vi-btn" id="vi-copy">Copiar</button>
@@ -360,6 +474,7 @@
     const btnCopyRef = $('#vi-copy-ref');
     const inrangeEl = $('#vi-inrange');
     const compHintEl = $('#vi-comp-hint');
+    const typoHintEl = $('#vi-typo-hint');
 
     const emmetInput = $('#vi-emmet-input');
     const emmetHtmlPre = $('#vi-emmet-html');
@@ -368,6 +483,9 @@
     const emmetClassesChk = $('#vi-emmet-classes');
     const emmetClassesLabel = $('#vi-emmet-classes-label');
     const btnOpenMd = $('#vi-open-md');
+    // v0.13.0: hooks para re-pintar tras refrescar el set de clases conocidas
+    panelIsOpen = () => panelEl.style.display === 'flex';
+    onKnownRefreshed = () => { syncHighlight(); updateTypoHint(); };
     let structRootDv = '';        // data-dv de la raíz de la sección cargada (interno, no se muestra)
     let structLoadedText = '';    // último emmet cargado del puente (para saber si hay edición pendiente)
     let emmetDirty = false;       // true si el textarea difiere de lo cargado (cambios sin aplicar)
@@ -431,16 +549,18 @@
             for (const cls of inner.split(/\s+/)) {
               if (!cls) continue;
               const { variant, base, cat } = classCategory(cls);
+              const bad = isTokenValid(cls) ? '' : ' cls-invalid';
               parts.push((variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
-                         `<span class="${cat}">${escapeHtml(base)}</span>`);
+                         `<span class="${cat}${bad}">${escapeHtml(base)}</span>`);
             }
             html += parts.join(' ');
           }
           html += `<span class="cls-component">)</span>`;
         } else {
           const { variant, base, cat } = classCategory(tok);
+          const bad = isTokenValid(tok) ? '' : ' cls-invalid'; // v0.13.0: typos subrayados
           html += (variant ? `<span class="cls-variant">${escapeHtml(variant)}</span>` : '') +
-                  `<span class="${cat}">${escapeHtml(base)}</span>`;
+                  `<span class="${cat}${bad}">${escapeHtml(base)}</span>`;
         }
       }
       // espacio extra final para que el alto cuadre con el textarea
@@ -469,6 +589,99 @@
       compHintEl.style.display = has ? 'block' : 'none';
     }
 
+    // v0.13.0 — pista de typos: "X no existe — ¿quizás Y?" (la clase conocida más parecida)
+    function invalidTokensIn(text) {
+      const out = [];
+      const re = /(\s+)|([^\s()]+(?:\([^()]*\))?)|([()])/g;
+      let m;
+      while ((m = re.exec(String(text))) !== null) {
+        if (m[1] !== undefined || m[3] !== undefined) continue;
+        const tok = m[2];
+        const cm = tok.match(/^([A-Za-z][A-Za-z0-9_-]*)\(([^()]*)\)$/);
+        if (cm) {
+          for (const cls of cm[2].trim().split(/\s+/)) {
+            if (cls && !isTokenValid(cls)) out.push(cls);
+          }
+        } else if (!isTokenValid(tok)) {
+          out.push(tok);
+        }
+      }
+      return out;
+    }
+
+    function updateTypoHint() {
+      const inv = invalidTokensIn(textarea.value);
+      if (!inv.length) { typoHintEl.style.display = 'none'; typoHintEl.textContent = ''; return; }
+      const first = inv[0];
+      const base = first.split(':').pop();
+      let best = null, bestD = Infinity;
+      const pool = [...knownClasses, ...Object.keys(componentsMap)];
+      for (const c of pool) {
+        const d = levenshtein(base, c.split(':').pop());
+        if (d < bestD) { bestD = d; best = c; }
+      }
+      const maxD = Math.max(2, Math.floor(base.length / 3));
+      typoHintEl.textContent = (best && bestD <= maxD)
+        ? `${first} no existe — ¿quizás ${best}?`
+        : `${first} no existe en el build de Tailwind`;
+      typoHintEl.style.display = 'block';
+    }
+
+    // v0.13.0 — autocompletado con Tab: completa el token del caret con clases
+    // conocidas de la web (+ componentes + variantes); Tab repetido cicla.
+    let tabCycle = null; // { start, matches, index }
+
+    function candidatesFor(token) {
+      let prefix = '', base = token;
+      const idx = token.lastIndexOf(':');
+      if (idx >= 0 && !token.includes('[')) { prefix = token.slice(0, idx + 1); base = token.slice(idx + 1); }
+      if (!base && !prefix) return [];
+      let pool;
+      if (prefix) {
+        pool = [
+          ...[...knownClasses].filter(c => !c.includes(':') && c.startsWith(base)).map(c => prefix + c),
+          ...Object.keys(componentsMap).filter(n => n.startsWith(base)).map(n => prefix + n)
+        ];
+      } else {
+        pool = [
+          ...[...knownClasses].filter(c => c.startsWith(base)),
+          ...Object.keys(componentsMap).filter(n => n.startsWith(base)),
+          ...VARIANTS.filter(v => v.startsWith(base) && v !== base).map(v => v + ':')
+        ];
+      }
+      const uniq = [...new Set(pool)].filter(c => c !== token && c !== prefix);
+      uniq.sort((a, b) => a.length - b.length || a.localeCompare(b));
+      return uniq;
+    }
+
+    function completeWithTab(shiftKey) {
+      const pos = textarea.selectionStart;
+      if (pos == null) return;
+      const cur = currentToken(textarea.value, pos);
+      if (!cur.token) { tabCycle = null; return; }
+      // un único match ya aplicado → no hacer nada (no añadir más espacios)
+      if (tabCycle && tabCycle.matches.length === 1 && cur.token === tabCycle.matches[0]) { tabCycle = null; return; }
+      if (tabCycle && cur.token === tabCycle.matches[tabCycle.index] && cur.start === tabCycle.start) {
+        tabCycle.index = shiftKey
+          ? (tabCycle.index - 1 + tabCycle.matches.length) % tabCycle.matches.length
+          : (tabCycle.index + 1) % tabCycle.matches.length;
+      } else {
+        const matches = candidatesFor(cur.token);
+        if (!matches.length) { tabCycle = null; return; }
+        tabCycle = { start: cur.start, matches, index: shiftKey ? matches.length - 1 : 0 };
+      }
+      const chosen = tabCycle.matches[tabCycle.index];
+      const insert = chosen + (chosen.endsWith(':') ? '' : ' '); // variante → sin espacio, para seguir tecleando
+      textarea.value = textarea.value.slice(0, cur.start) + insert + textarea.value.slice(cur.end);
+      const caret = cur.start + chosen.length; // antes del espacio: Tab repetido cicla
+      textarea.setSelectionRange(caret, caret);
+      applyLivePreview();
+      syncHighlight();
+      updateCompHint();
+      updateTypoHint();
+      scheduleKnownRefresh();
+    }
+
     // Clic (o flechas) sobre un componente colapsado nombre(…) → se despliega
     // con sus clases internas dentro del paréntesis, caret al final
     function expandComponentAtCaret() {
@@ -489,6 +702,8 @@
           syncHighlight();
           applyLivePreview();
           updateCompHint();
+          updateTypoHint();
+          scheduleKnownRefresh();
           return;
         }
       }
@@ -591,8 +806,10 @@
       textarea.value = displayClasses(originalClasses); // componentes conocidos → nombre(…)
       originalClasses = textarea.value;
       const shownAtOpen = textarea.value;
+      refreshKnownClasses();
       syncHighlight();
       updateCompHint();
+      updateTypoHint();
       // Si el mapa de componentes llega después (primera carga), re-pintar colapsado
       // sin pisar lo que el usuario haya escrito mientras tanto
       loadComponents().then(() => {
@@ -601,6 +818,7 @@
           originalClasses = textarea.value;
           syncHighlight();
           updateCompHint();
+          updateTypoHint();
         }
       });
       textarea.focus();
@@ -649,6 +867,16 @@
       applyLivePreview();
       syncHighlight();
       updateCompHint();
+      updateTypoHint();
+      scheduleKnownRefresh(); // la preview puede haber generado clases nuevas en el build vivo
+    });
+
+    // v0.13.0 — Tab completa el token del caret con clases conocidas (cicla con Tab repetido)
+    textarea.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        completeWithTab(e.shiftKey);
+      }
     });
 
     // Clic o flechas sobre un componente colapsado nombre(…) → se despliega
@@ -667,6 +895,7 @@
       applyLivePreview();
       syncHighlight();
       updateCompHint();
+      updateTypoHint();
     });
 
     btnCopy.addEventListener('click', () => {
@@ -719,6 +948,7 @@
           }
           syncHighlight();
           updateCompHint();
+          updateTypoHint();
         } else {
           showToast('Error: ' + (result.error || 'desconocido'));
         }

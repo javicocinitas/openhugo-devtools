@@ -2,6 +2,16 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.0] - 2026-12-16
+
+### Añadido
+- **Autocompletado con `Tab` en el editor de clases del panel, sin dropdowns.** `Tab` completa el token donde está el caret con las clases que ya existen en la web (leídas de las reglas CSS de la página: el CSS compilado linkado + las reglas vivas de `tailwind-browser`), los componentes (`boton`) y una lista fija de variantes (`sm md lg xl 2xl hover focus dark …`, que van delante con `:`). `Tab` repetido cicla entre varios matches; `Shift+Tab` va hacia atrás; sin matches no hace nada; con un único match ya aplicado no añade espacios. Funciona también **dentro de `nombre(…)` desplegado** (los paréntesis delimitan el token). Al completar una variante (`hov` → `hover:`) no se añade espacio, para seguir tecleando la base.
+- **Aviso de clases mal escritas (typos) sin overlays.** Tras cada tecla (debounce 200 ms) el panel reescanea las reglas CSS y marca con **subrayado ondulado rojo** (`cls-invalid`) los tokens que no generan regla en el build. La línea de pista bajo el editor muestra `text-sky-5000 no existe — ¿quizás text-sky-500?` (la clase conocida más parecida por distancia de edición). Los componentes `nombre(…)` y los valores arbitrarios `w-[…]` se consideran válidos por sintaxis; las variantes se validan aparte (prefijo conocido + base existente).
+- El set de clases conocidas se refresca al abrir el panel y tras cada edición (la preview en vivo puede generar clases nuevas en el build de navegador).
+
+### Tests
+- `test/class-editor.test.js`: el cliente servido incluye el handler de Tab, el escaneo de reglas CSS (`document.styleSheets` + `adoptedStyleSheets`), la lista de variantes, `cls-invalid`/`vi-typo-hint`/mensaje «¿quizás …?»/levenshtein, y **no** incluye dropdowns de autocompletado. Verificado E2E en navegador real sobre mistral-hugo: `text-sky`+Tab→`text-sky-500 `, `hov`+Tab→`hover:`, `bg-br`+Tab dentro de `boton(…)`→`bg-brand-50`, y `text-sky-5000`→subrayado + «¿quizás text-sky-500?». 86 tests en total, todos en verde.
+
 ## [0.12.0] - 2026-12-16
 
 ### Añadido

@@ -73,6 +73,8 @@ Atajos de teclado: **`Alt+E`** (⌥E en Mac) **activa/desactiva el modo inspecci
 ## Panel: 360×600 con tema oscuro, dos pestañas y cabecera de acciones
 
 - **Estilo** (se abre siempre al seleccionar un elemento): editor de clases (fondo editor oscuro, semibold 14px, clases en una línea coloreadas por categoría) + Deshacer/Copiar/**Guardar** (escribe en el `layouts/` correspondiente). Las **clases componente** (`nombre(clases)`, ver abajo) se muestran colapsadas como `nombre(…)`: un clic encima las despliega para editarlas.
+  - **Autocompletado con `Tab`** (v0.13.0, sin dropdowns): `Tab` completa el token del caret con las clases que ya existen en la web (del CSS compilado de la página), los componentes y las variantes (`sm:`, `hover:`…); `Tab` repetido cicla. También funciona dentro de `nombre(…)` desplegado.
+  - **Aviso de typos** (v0.13.0): las clases que no generan regla en el build se subrayan en rojo tenue y la pista bajo el editor sugiere la más parecida: `text-sky-5000 no existe — ¿quizás text-sky-500?`.
 - **Estructura**: mapa Emmet de la sección del elemento seleccionado + editor (ver abajo).
 
 Cabecera fija: referencia corta del elemento (`section`, `h1#hero` — sin `data-dv`, que es identidad interna: viaja en el payload y en el JSON de Copiar ref pero no en la UI) y tres botones pequeños:
