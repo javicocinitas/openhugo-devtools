@@ -322,9 +322,10 @@
         z-index: 2147483647; display: none; flex-direction: column; overflow: hidden;
         animation: vi-fadeIn 0.18s ease-out;
       }
-      /* Móvil (<640px): panel flotante más bajo (400px) para dejar más web visible alrededor */
-      @media (max-width: 639px) {
-        #${PANEL_ID} { height: 400px; }
+      /* <900px: el panel se ancla abajo a la derecha (mismo margen 24px que a la derecha)
+         y baja a 400px de alto, para dejar más web visible alrededor */
+      @media (max-width: 899px) {
+        #${PANEL_ID} { top: auto; bottom: 24px; transform: none; height: 400px; }
       }
       @keyframes vi-fadeIn { from { opacity: 0; } to { opacity: 1; } }
       .vi-close { position: absolute; top: 8px; right: 10px; background: none; border: none; cursor: pointer; font-size: 18px; color: #94a3b8; line-height: 1; padding: 2px 6px; border-radius: 6px; z-index: 2; }

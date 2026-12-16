@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.4] - 2026-12-16
+
+### Cambiado
+- **Umbral del panel compacto a 900px y anclado abajo.** En viewports **<900px** (antes <640px) el panel flotante pasa a 400px de alto y se ancla al **bottom** con el mismo margen de 24px que tiene a la derecha (`top: auto; bottom: 24px; transform: none`), en vez de quedar centrado verticalmente. En ≥900px no cambia: 360×500 centrado a la derecha con ancho seguro.
+
+### Tests
+- `test/bridge.test.js` verifica `max-width: 899px`, `bottom: 24px` y `height: 400px`. 86 tests en verde. Verificado E2E en navegador real sobre mistral-hugo: ≥900px flotante 360×500 centrado (viewport real 1000×700); <900px anclado abajo a 400px forzado con override (el navegador embebido no baja de ~1000px de viewport).
+
 ## [0.13.3] - 2026-12-16
 
 ### Cambiado

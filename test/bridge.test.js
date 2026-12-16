@@ -538,7 +538,7 @@ test('GET /visual-inspector.js sirve el panel v0.11: 2 pestañas, cabecera ✎ M
   assert.ok(!text.includes('id="vi-file"'), 'fuera el layout de la cabecera (ahora va en el dropdown)');
   assert.ok(text.includes('data-tab="estilo"') && text.includes('data-tab="estructura"'), 'las dos pestañas');
   assert.ok(text.includes('width: min(360px, calc(100vw - 32px))') && text.includes('height: 500px'), 'panel flotante 360x500 con ancho seguro');
-  assert.ok(text.includes('@media (max-width: 639px)') && text.includes('height: 400px'), 'en <640px el panel baja a 400px de alto');
+  assert.ok(text.includes('@media (max-width: 899px)') && text.includes('bottom: 24px') && text.includes('height: 400px'), 'en <900px el panel se ancla abajo (bottom:24px) y baja a 400px de alto');
   assert.ok(text.includes('>Ref<') && text.includes('>MD<') && text.includes('>...<'), 'botones de cabecera con texto: Ref, MD, ...');
   assert.ok(text.includes('background: #0f172a'), 'paleta oscura');
   assert.ok(!text.includes("label += '[data-dv='"), 'shortLabel ya no muestra el data-dv en la ref');
