@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.5] - 2026-12-16
+
+### Cambiado
+- **Botón flotante del inspector rediseñado como esfera.** 28×28 con gradiente radial y sombras (exterior + inset) para efecto 3D; negra en idle y **verde con gradiente** cuando el modo inspección está activo (antes: círculo plano 24×24 negro con punto blanco, verde plano al activar). Se retira el punto blanco interior.
+
+### Tests
+- 86 tests en verde (ninguno dependía del botón). Verificado E2E en navegador real sobre mistral-hugo: estado idle (esfera oscura) y estado inspección (esfera verde) con screenshots.
+
 ## [0.13.4] - 2026-12-16
 
 ### Cambiado

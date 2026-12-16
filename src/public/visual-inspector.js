@@ -1275,8 +1275,9 @@
     // Visual del botón: 'idle' (negro flotante), 'inspect' (verde flotante), 'docked' (negro adocado al panel)
     function setBtnVisual(mode) {
       if (!floatBtn) return;
-      if (mode === 'inspect') floatBtn.style.background = '#10b981';
-      else floatBtn.style.background = '#0f172a';
+      // Esfera con gradiente radial: verde cuando el modo inspección está activo, negra en idle
+      if (mode === 'inspect') floatBtn.style.background = 'radial-gradient(circle at 32% 28%, #6ee7b7 0%, #10b981 45%, #065f46 100%)';
+      else floatBtn.style.background = 'radial-gradient(circle at 32% 28%, #64748b 0%, #1e293b 45%, #020617 100%)';
     }
 
     function resumeInspection() {
@@ -1315,28 +1316,24 @@
     const floatBtn = document.createElement('div');
     floatBtn.id = FLOAT_BTN_ID;
     floatBtn.title = 'Inspector (Alt+E)';
-    // Círculo negro 24x24 con punto blanco concéntrico 18x18
+    // Esfera 28x28: gradiente radial + sombras (exterior e inset) para efecto 3D;
+    // negra en idle, verde cuando el modo inspección está activo (setBtnVisual)
     floatBtn.style.cssText = `
       position: fixed !important;
       right: 24px !important;
       top: 50% !important;
       transform: translateY(-50%) !important;
-      width: 24px !important;
-      height: 24px !important;
-      background: #0f172a !important;
+      width: 28px !important;
+      height: 28px !important;
+      background: radial-gradient(circle at 32% 28%, #64748b 0%, #1e293b 45%, #020617 100%) !important;
       border: none !important;
       border-radius: 50% !important;
-      box-shadow: 0 4px 10px rgb(0 0 0 / 0.25) !important;
+      box-shadow: 0 4px 10px rgb(0 0 0 / 0.35), inset 0 2px 3px rgb(255 255 255 / 0.15), inset 0 -3px 5px rgb(0 0 0 / 0.55) !important;
       cursor: pointer !important;
       z-index: 2147483647 !important;
       display: flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-      transition: background 0.2s ease !important;
+      transition: background 0.2s ease, box-shadow 0.2s ease !important;
     `;
-    const dot = document.createElement('div');
-    dot.style.cssText = 'width:18px !important; height:18px !important; border-radius:50% !important; background:#ffffff !important; pointer-events:none;';
-    floatBtn.appendChild(dot);
     floatBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       // Si el panel está abierto, el botón sirve para cerrarlo (y vuelve a flotar)
