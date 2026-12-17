@@ -1074,6 +1074,8 @@
             : 'mostrar las clases en el emmet';
           if (j.inRange) showToast('dentro de {{ range }}: el cambio afecta a toda la plantilla compartida');
           if (j.hasHtmlComments) showToast('Aviso: la sección contiene comentarios HTML <!-- -->');
+          // v0.13.7 (issue #6): el puente valida que la vista servida re-expanda sola (round-trip)
+          if (j.roundTrip && j.roundTrip.ok === false) showToast('Aviso round-trip: ' + j.roundTrip.error + ' — esa parte habrá que editarla a mano');
         } else {
           emmetInput.value = '';
           structLoadedText = '';

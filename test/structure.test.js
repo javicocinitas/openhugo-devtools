@@ -84,7 +84,7 @@ test('preprocess: =var en contenido y atributo (==), =expr plantilla, literales 
   assert.deepStrictEqual(r1.vars, ['titulo']);
 
   const r2 = preprocessAbbreviation('a[href==url]');
-  assert.ok(r2.abbr.includes('href==__DV_VAR_url__'));
+  assert.ok(r2.abbr.includes('href=__DV_VAR_url__'), 'placeholder con = simple (emmet rechaza ==)');
   assert.deepStrictEqual(r2.vars, ['url']);
 
   const r3 = preprocessAbbreviation('a[href=.url]');
@@ -232,7 +232,7 @@ test('vista indentada por nivel (2 espacios): todos los hijos en línea nueva, m
   const ser = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES);
   assert.strictEqual(ser.abbreviation,
     'section>\n' +
-    '  img[src"/x.webp" alt""]\n' +
+    '  img[src="/x.webp" alt=""]\n' +
     '  +div>\n' +
     '    p=herramientas\n' +
     '    +h1=construimos\n' +
@@ -510,5 +510,116 @@ test('el cliente tiene la pestaña Estructura limpia (sin leyendas, sin semibold
   assert.ok(!text.includes('vi-emmet-target'), 'sin texto antes del textarea');
   assert.ok(text.includes('vi-emmet-classes'), 'toggle de clases');
   assert.ok(!/vi-textarea-emmet[^}]*font-weight:\s*600/.test(text), 'el textarea ya no es semibold');
+  close(server);
+});
+
+/* ------------------------------------------------------------------ */
+/* v0.13.7 (issue #6): round-trip robusto HTML → emmet → HTML            */
+/* ------------------------------------------------------------------ */
+
+// helper: serializa el primer <section> de `html` y re-expande la vista servida
+function roundTrip(html, opts) {
+  const $ = load(html);
+  const ser = serializeRoot($('section').get(0), DEFAULT_VAR_ALIASES, Object.assign({ rangeCheck: () => false, localVars: [] }, opts || {}));
+  const { expandEmmet } = require('../src/emmet.js');
+  const parts = [];
+  for (const seg of splitSections(ser.abbreviation)) {
+    const pre = preprocessAbbreviation(seg, (opts && opts.localVars) || []);
+    parts.push(postprocessHtml(expandEmmet(pre.abbr, {}), DEFAULT_VAR_ALIASES, pre.tpls, (opts && opts.localVars) || []));
+  }
+  return { abbr: ser.abbreviation, html: parts.join('\n') };
+}
+
+test('round-trip: =expr con comillas y paréntesis (partial … (dict …)) no rompe emmet', () => {
+  const html = '<section><summary>{{ .pregunta }} {{ partial "icono.html" (dict "nombre" .icono "clase" "h-4") }}</summary></section>';
+  const r = roundTrip(html);
+  const pre = preprocessAbbreviation(r.abbr, []);
+  assert.ok(!pre.abbr.includes('(dict'), 'en el interno el (dict …) va dentro del placeholder, no suelto');
+  assert.ok(r.html.includes('{{ .pregunta }}'), 'primera plantilla intacta');
+  assert.ok(r.html.includes('{{ partial "icono.html" (dict "nombre" .icono "clase" "h-4") }}'), 'segunda plantilla intacta (no fundidas)');
+});
+
+test('round-trip: varias {{ … }} seguidas en un nodo de texto → bloque crudo ={{ a }} {{ b }}', () => {
+  const html = '<section><div>{{ range seq .estrellas }}{{ partial "icono.html" (dict "nombre" "star") }}{{ end }}</div></section>';
+  const r = roundTrip(html);
+  assert.ok(r.abbr.includes('={{ range seq .estrellas }}'), 'se sirven con llaves (bloque crudo)');
+  assert.ok(r.html.includes('{{ range seq .estrellas }}') && r.html.includes('{{ end }}'), 're-expanden como plantillas separadas');
+  assert.ok(r.html.includes('{{ partial "icono.html" (dict "nombre" "star") }}'));
+});
+
+test('round-trip: clases con corchetes van como [class="…"] entrecomillado', () => {
+  const html = '<section><summary class="[&::-webkit-details-marker]:hidden">x</summary><div class="to-[#fbeee8] w-1/2">y</div></section>';
+  const r = roundTrip(html, { showClasses: true });
+  assert.ok(r.abbr.includes('[class="[&::-webkit-details-marker]:hidden"]'), 'clase con [ ] → atributo entrecomillado');
+  assert.ok(r.abbr.includes('to-\\[\\#fbeee8\\]') || r.abbr.includes('[class="to-[#fbeee8] w-1/2"]'), 'w-1/2 puede ir en .cls; to-[#…] en quoted');
+  assert.ok(r.html.includes('[&::-webkit-details-marker]:hidden'), 'la clase sobrevive al round-trip');
+  assert.ok(r.html.includes('to-[#fbeee8]') && r.html.includes('w-1/2'));
+});
+
+test('round-trip: atributo mixto con plantilla y literal (aria-label="{{ $v.n }} de 5")', () => {
+  const html = '<section><div aria-label="{{ $v.estrellas }} de 5 estrellas">{{ $v.texto }}</div></section>';
+  const r = roundTrip(html, { localVars: ['v'] });
+  assert.ok(r.abbr.includes('aria-label="{{ \\$v.estrellas }} de 5 estrellas"'), 'entrecomillado con \\$ para emmet');
+  assert.ok(r.html.includes('aria-label="{{ $v.estrellas }} de 5 estrellas"'), 'el $ sobrevive (emmet deshace \\$)');
+});
+
+test('round-trip: atributo con plantilla literal y pipes (href="{{ $b.url | safeURL }}")', () => {
+  const html = '<section><a href="{{ $b.url | safeURL }}" target="_blank" rel="noopener">{{ $b.texto }}</a></section>';
+  const r = roundTrip(html, { localVars: ['b'] });
+  assert.ok(r.abbr.includes('href="{{ \\$b.url | safeURL }}"'), 'con espacios → entrecomillado (no rompe el siguiente atributo)');
+  assert.ok(r.abbr.includes('target="_blank"') && r.abbr.includes('rel="noopener"'), 'los demás atributos intactos');
+  assert.ok(r.html.includes('href="{{ $b.url | safeURL }}"') && r.html.includes('target="_blank"'));
+});
+
+test('round-trip: href="{{ .Params.url }}" fuera de range → href==url (variable del .md)', () => {
+  const html = '<section><a href="{{ .Params.url }}">x</a></section>';
+  const r = roundTrip(html);
+  assert.ok(r.abbr.includes('href==url'), 'doble = → variable del .md (antes quedaba como literal "url")');
+  assert.ok(r.html.includes('href="{{ .Params.url }}"'));
+});
+
+test('round-trip: clases normales siguen en sintaxis .cls con \\: escapado', () => {
+  const html = '<section><h1 class="text-3xl md:text-6xl w-1/2">x</h1></section>';
+  const r = roundTrip(html, { showClasses: true });
+  assert.ok(r.abbr.includes('h1.text-3xl.md\\:text-6xl.w-1\\/2') || r.abbr.includes('h1.text-3xl.md\\:text-6xl.w-1/2'), '.cls con \\: y / vale');
+  assert.ok(r.html.includes('class="text-3xl md:text-6xl w-1/2"'));
+});
+
+test('round-trip: el usuario sigue sin poder meter llaves a mano (400 en preprocess)', () => {
+  assert.throws(() => preprocessAbbreviation('p={hola}'), /Sin llaves/);
+  assert.throws(() => preprocessAbbreviation('p=a{b}'), /Sin llaves/);
+});
+
+test('POST /structure devuelve roundTrip.ok y valida la vista servida (issue #6)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const r = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '1', selector: 'h1', index: 0 });
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.roundTrip && r.body.roundTrip.ok === true, 'roundTrip.ok en la respuesta');
+  // la abreviatura servida re-expande sola de verdad
+  const { expandEmmet } = require('../src/emmet.js');
+  for (const seg of splitSections(r.body.abbreviation)) {
+    const pre = preprocessAbbreviation(seg, r.body.localVars);
+    expandEmmet(pre.abbr, {});
+  }
+  close(server);
+});
+
+test('POST /structure-apply: el error de emmet indica la sección que rompe', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const bad = 'section>h1=titulo\n---\nsection>p={roto}';
+  const r = await post(base, '/structure-apply', { filePath: 'layouts/index.html', dv: '1', abbreviation: bad, contentFile: 'content/_index.md' });
+  assert.strictEqual(r.status, 400);
+  assert.ok(r.body.error.includes('sección 2'), 'dice qué sección (la 2ª) rompe: ' + r.body.error);
+  close(server);
+});
+
+test('el cliente avisa si el round-trip servido no es válido (issue #6)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('roundTrip') && text.includes('round-trip'), 'el cliente muestra el aviso de roundTrip');
   close(server);
 });

@@ -42,12 +42,25 @@ const HUGO_KW = new Set(['range', 'if', 'with', 'end', 'else', 'block', 'define'
 /* Escapes Emmet (solo para nombres/atributos; el contenido va con =)  */
 /* ------------------------------------------------------------------ */
 
-const EMMET_SPECIAL = '\\.#[](){}*+^>:= "\'\t\n';
+const EMMET_SPECIAL = '\\.#(){}*+^>:= "\'\t\n';
+// OJO v0.13.7: [ y ] NO se escapan en clases (emmet falla con \[ al inicio de clase).
+// Las clases con [ ] (valores arbitrarios de Tailwind, selectores [&…]:…) van como
+// atributo class entrecomillado: [class="w-[100px] [&…]:hidden"] (emmet lo soporta).
 
 function escapeEmmetName(s) {
   let out = '';
   for (const ch of String(s)) out += EMMET_SPECIAL.includes(ch) ? '\\' + ch : ch;
   return out;
+}
+
+/** ¿La clase admite sintaxis `.cls` (tras escapar `:`)? Segmentos [A-Za-z0-9_/-] entre `:` */
+function classDotSafe(cls) {
+  return String(cls).split(':').every(seg => /^[A-Za-z0-9_/-]+$/.test(seg));
+}
+
+/** Valor de atributo entrecomillado para emmet: escapa \ , " y $ (emmet numera $ → \$ lo preserva) */
+function quoteAttrValue(v) {
+  return '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$') + '"';
 }
 
 /* ------------------------------------------------------------------ */
@@ -120,44 +133,116 @@ function preprocessAbbreviation(abbr, localVars) {
   let inAttr = false;
   const IDENT = /^[A-Za-z_][\w-]*$/;
   const IDENT_PATH = /^[A-Za-z_][\w]*(?:\.[\w-]+)*$/;
+  // v0.13.7: escáner con estados para que el round-trip no se rompa:
+  //  - cadenas entrecomilladas y ( ) [ ] { } balanceados se consumen ATÓMICOS (son parte
+  //    del =expr: `=partial "x" (dict …)` antes se cortaba en el `(` y emmet reventaba);
+  //  - dentro de atributos [k="…"] las llaves valen (valor literal con {{ … }} mixto);
+  //    fuera de atributos, { } en la entrada del usuario → 400 (salvo bloque crudo {{ … }}).
+  const scanQuoted = (s, j) => {
+    const q = s[j];
+    let k = j + 1;
+    while (k < s.length) {
+      if (s[k] === '\\') { k += 2; continue; }
+      if (s[k] === q) return k + 1;
+      k++;
+    }
+    return k;
+  };
+  const scanBalanced = (s, j) => {
+    const open = s[j];
+    const close = open === '(' ? ')' : open === '[' ? ']' : '}';
+    let depth = 0, k = j;
+    while (k < s.length) {
+      const c = s[k];
+      if (c === '"' || c === "'") { k = scanQuoted(s, k); continue; }
+      if (c === open) depth++;
+      else if (c === close) { depth--; if (depth === 0) return k + 1; }
+      k++;
+    }
+    return k;
+  };
+
   while (i < n) {
     const c = abbr[i];
-    if (c === '{' || c === '}') {
+    if (!inAttr && (c === '{' || c === '}')) {
       throw new Error('Sin llaves {}: el contenido va con =nombre (variable del .md) o =expr (plantilla Hugo) pegado al elemento');
     }
     if (!inAttr && c === '[') { inAttr = true; out += c; i++; continue; }
     if (inAttr && c === ']') { inAttr = false; out += c; i++; continue; }
     if (c === '\n' || c === '\r') { i++; while (i < n && (abbr[i] === ' ' || abbr[i] === '\t')) i++; continue; }
+    if (inAttr && (c === '"' || c === "'")) {
+      const end = scanQuoted(abbr, i);
+      out += abbr.slice(i, end); i = end; continue; // valor entrecomillado: tal cual (emmet deshace \$ \" \\)
+    }
     if (c === '=') {
       if (inAttr) {
         const nx = abbr[i + 1];
+        if (nx === '"' || nx === "'") {
+          // k="valor con espacios" → entrecomillado, se copia tal cual (emmet deshace \$ \" \\)
+          const end = scanQuoted(abbr, i + 1);
+          out += '=' + abbr.slice(i + 1, end);
+          i = end;
+          continue;
+        }
         if (nx === '=') {
-          // k==var (o k==grupo.var) → variable del .md en el atributo
+          // k==var (o k==grupo.var) → variable del .md en el atributo. v0.13.7: el
+          // placeholder interno usa '=' simple (emmet rechaza '==': "Unexpected Operator")
           const m = abbr.slice(i + 2).match(/^[A-Za-z_][\w]*(?:\.[\w-]+)*/);
           if (m) {
             vars.push(m[0]);
-            out += '==' + VAR_PH_PREFIX + m[0] + '__';
+            out += '=' + VAR_PH_PREFIX + m[0] + '__';
             i += 2 + m[0].length;
             continue;
           }
         }
         if (nx === '.' || nx === '$') {
-          // k=.expr / k=$expr → plantilla Hugo en el atributo
-          const m = abbr.slice(i + 1).match(/^[^\s\]]+/);
-          const expr = m ? m[0] : '';
+          // k=.expr / k=$expr → plantilla Hugo en el atributo: hasta ']' (con
+          // comillas/paréntesis/corchetes/llaves balanceados; admite espacios: `k=$b.url | safeURL`),
+          // pero para en un espacio seguido de otro atributo (`$c.url target=_blank`)
+          let j = i + 1;
+          while (j < n && abbr[j] !== ']') {
+            const cj = abbr[j];
+            if (cj === '"' || cj === "'") { j = scanQuoted(abbr, j); continue; }
+            if (cj === '(' || cj === '[' || cj === '{') { j = scanBalanced(abbr, j); continue; }
+            if (/\s/.test(cj) && /^[A-Za-z_][\w-]*\s*==?/.test(abbr.slice(j).replace(/^\s+/, ''))) break; // nuevo atributo
+            j++;
+          }
+          const expr = abbr.slice(i + 1, j);
           tpls.push(expr);
           out += '=' + '__DV_TPL_' + (tpls.length - 1) + '__';
-          i += 1 + expr.length;
+          i = j;
           continue;
         }
-        out += c; i++; continue; // valor literal del atributo (href=/x/, type=checkbox)
+        // valor literal del atributo (href=/x/, type=checkbox): hasta espacio o ']'
+        const m = abbr.slice(i + 1).match(/^[^\s\]]+/);
+        out += '=' + (m ? m[0] : '');
+        i += 1 + (m ? m[0].length : 0);
+        continue;
       }
-      // contenido del elemento: leer hasta operador emmet, salto de línea o fin.
+      // contenido del elemento: hasta operador emmet de nivel superior; comillas,
+      // paréntesis, corchetes y llaves balanceados se consumen como parte del =expr.
       // El placeholder va como texto {…} en el string INTERNO (emmet no admite = en
       // tags); en la vista no hay llaves porque esto ocurre después de ella.
-      const m = abbr.slice(i + 1).match(/^[^>+()[\]{}\n\r]*/);
-      const expr = (m ? m[0] : '').trim();
+      let j = i + 1;
+      while (j < n) {
+        const cj = abbr[j];
+        if (cj === '"' || cj === "'") { j = scanQuoted(abbr, j); continue; }
+        if (cj === '(' || cj === '[' || cj === '{') { j = scanBalanced(abbr, j); continue; }
+        if (cj === '+' || cj === '>' || cj === '^' || cj === '*' || cj === ')' || cj === '}' || cj === '\n' || cj === '\r') break;
+        j++;
+      }
+      const expr = abbr.slice(i + 1, j).trim();
       if (!expr) throw new Error('= vacío: escribe =nombre (variable del .md) o =expr (plantilla)');
+      if (expr.includes('{') || expr.includes('}')) {
+        // bloque crudo de plantillas (varias {{ … }} seguidas servido por el serializador)
+        if (/^\{\{[\s\S]*\}\}$/.test(expr)) {
+          tpls.push({ raw: expr });
+          out += '{__DV_TPL_' + (tpls.length - 1) + '__}';
+          i = j;
+          continue;
+        }
+        throw new Error('Sin llaves {}: el contenido va con =nombre (variable del .md) o =expr (plantilla Hugo) pegado al elemento');
+      }
       // Regla: ident simple no keyword → var del .md; camino con puntos cuya raíz NO es
       // var local (banda.titulo) → var anidada del .md (.Params.banda.titulo); si empieza
       // con . o $, o es keyword/con espacios → plantilla literal {{ expr }}
@@ -169,7 +254,7 @@ function preprocessAbbreviation(abbr, localVars) {
         tpls.push(expr);
         out += '{__DV_TPL_' + (tpls.length - 1) + '__}';
       }
-      i += 1 + (m ? m[0].length : 0);
+      i = j;
       continue;
     }
     out += c;
@@ -179,12 +264,15 @@ function preprocessAbbreviation(abbr, localVars) {
 }
 
 /** Vuelve a poner las plantillas: __DV_VAR_x__ → {{ .Params.x }} (o alias);
- *  __DV_TPL_i__ → {{ expr }} restaurando los $ de las variables locales. */
+ *  __DV_TPL_i__ → {{ expr }} restaurando los $ de las variables locales;
+ *  las entradas { raw } (bloque crudo de varias {{ … }}, v0.13.7) se devuelven tal cual. */
 function postprocessHtml(html, aliases, tpls, localVars) {
   return String(html)
     .replace(TPL_PH_RE, (m, i) => {
-      const expr = tpls && tpls[Number(i)];
-      return expr === undefined ? m : '{{ ' + restoreLocalDollar(expr, localVars) + ' }}';
+      const e = tpls && tpls[Number(i)];
+      if (e === undefined) return m;
+      if (typeof e === 'object' && e !== null && e.raw !== undefined) return e.raw;
+      return '{{ ' + restoreLocalDollar(String(e), localVars) + ' }}';
     })
     .replace(VAR_PH_RE, (m, name) => '{{ ' + ((aliases && aliases[name]) || ('.Params.' + name)) + ' }}');
 }
@@ -212,24 +300,37 @@ function findSectionRoot(node) {
   return node;
 }
 
-/** Valor de atributo: plantilla → =expr (sin {{ }} ni $); texto → "literal". */
+/**
+ * Valor de atributo (v0.13.7, round-trip robusto):
+ * - plantilla pura que es variable del .md → `==nombre` (doble =; el preprocesador
+ *   lo convierte en placeholder de variable; antes `=` simple y se re-parseaba como literal);
+ * - plantilla pura literal → `=` + expr CRUDA (con $, espacios, paréntesis, comillas…):
+ *   el preprocesador la consume hasta `]` y la pone como placeholder (emmet nunca la ve);
+ * - texto literal o mixto (con {{ … }} dentro) → entrecomillado con escapes de emmet
+ *   (\ " $): emmet admite { } [ ] dentro de comillas y deshace los escapes al expandir.
+ */
 function serializeAttrValue(v, invAliases, allowVars, localVars) {
   const tpl = String(v).match(/^\s*(\{\{-?\s*[^{}]+?\s*-?\}\})\s*$/);
   if (tpl) {
     const expr = tpl[1].replace(/^\{\{-?\s*|\s*-?\}\}$/g, '');
     if (allowVars) {
       const name = tplToVar(expr, invAliases);
-      if (name) return '=' + name;
+      if (name) return '==' + name;
     }
-    return '=' + stripLocalDollar(expr, localVars);
+    // expr sin espacios/comillas → cruda tras '=' (k=$b.url); con espacios/paréntesis/comillas
+    // → entrecomillada con las llaves (k="{{ $b.url | safeURL }}"), para no romper otros atributos
+    if (/^[^\s"'\]]+$/.test(expr)) return '=' + expr;
+    return '=' + quoteAttrValue('{{ ' + expr + ' }}');
   }
-  // texto literal en atributo (alt, title…): se queda con comillas
-  return '"' + String(v).replace(/"/g, '&quot;') + '"';
+  return '=' + quoteAttrValue(v);
 }
 
 /**
- * Texto de un nodo → { kind:'var', name, literal? } | { kind:'expr', value } | { kind:'empty' }.
+ * Texto de un nodo → { kind:'var', name, literal? } | { kind:'expr', value } | { kind:'raw', value } | { kind:'empty' }.
  * - solo plantillas {{…}} → expr sin llaves (o =var si es .Params.x/alias y allowVars)
+ * - VARIAS plantillas seguidas en un mismo nodo de texto (v0.13.7) → kind 'raw' con
+ *   las llaves conservadas (`{{ a }} {{ b }}`): el preprocesador las trata como bloque
+ *   crudo y el round-trip no las funde en una única {{ … }} rota;
  * - texto literal → variable nueva del .md (slug), con literal=texto como valor inicial
  */
 function serializeText(data, invAliases, allowVars, localVars, ctx) {
@@ -243,6 +344,9 @@ function serializeText(data, invAliases, allowVars, localVars, ctx) {
     if (matches.length === 1 && allowVars) {
       const name = tplToVar(matches[0], invAliases);
       if (name) return { kind: 'var', name };
+    }
+    if (matches.length > 1) {
+      return { kind: 'raw', value: matches.map(m => '{{ ' + m + ' }}').join(' ') };
     }
     return { kind: 'expr', value: stripLocalDollar(matches.join(' '), localVars) };
   }
@@ -310,8 +414,12 @@ function serializeElement(el, opts, depth) {
   let s = el.tagName;
   if (at.id) s += '#' + escapeEmmetName(at.id);
   const classIsTpl = /\{\{/.test(String(at.class || ''));
-  if (at.class && !classIsTpl && opts.showClasses !== false) {
-    for (const c of String(at.class).trim().split(/\s+/)) if (c) s += '.' + escapeEmmetName(c);
+  const classList = (at.class && !classIsTpl) ? String(at.class).trim().split(/\s+/).filter(Boolean) : [];
+  // v0.13.7: clases con [ ] (p.ej. w-[100px], [&…]:hidden) no admiten sintaxis .cls
+  // (emmet falla con \[); si alguna no es "dot-safe", todo el class va entrecomillado
+  const classDotsOk = classList.length > 0 && classList.every(classDotSafe);
+  if (opts.showClasses !== false && classDotsOk) {
+    for (const c of classList) s += '.' + escapeEmmetName(c);
   }
   // dentro de {{ range }} .Params/alias son del item, no del .md → no convertir a =var
   const inRange = !!(opts.rangeCheck && el.sourceCodeLocation && opts.rangeCheck(el));
@@ -320,7 +428,13 @@ function serializeElement(el, opts, depth) {
   if (opts.withDv && at[DV_ATTR]) attrs.push(DV_ATTR + '=' + at[DV_ATTR]);
   for (const k of Object.keys(at)) {
     if (k === 'id' || k === DV_ATTR) continue;
-    if (k === 'class' && !classIsTpl) continue;
+    if (k === 'class') {
+      if (classIsTpl) { attrs.push(k + serializeAttrValue(at[k], opts.invAliases, allowVars, opts.localVars)); continue; } // {{ … }}
+      if (opts.showClasses === false) continue; // clases ocultas: no se muestran
+      if (classDotsOk) continue; // ya emitido como .clases
+      if (classList.length) { attrs.push('class=' + quoteAttrValue(at.class)); continue; } // con [ ] → entrecomillado
+      continue;
+    }
     attrs.push(k + serializeAttrValue(at[k], opts.invAliases, allowVars, opts.localVars));
   }
   if (attrs.length) s += '[' + attrs.join(' ') + ']';
@@ -346,7 +460,7 @@ function serializeElement(el, opts, depth) {
   if (firstEl === -1) {
     const t = items.length ? items[0].text : { kind: 'empty' };
     if (t.kind === 'var') return s + '=' + t.name;
-    if (t.kind === 'expr') return s + '=' + t.value;
+    if (t.kind === 'expr' || t.kind === 'raw') return s + '=' + t.value;
     return s;
   }
 

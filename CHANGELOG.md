@@ -2,6 +2,19 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.7] - 2026-12-17
+
+### Corregido
+- **Round-trip de la pestaña Estructura reparado (issue #6): lo que sirve `POST /structure` vuelve a re-expandirse tal cual al dar a Aplicar.** Causas raíz (reproducidas sobre los layouts reales de osteo, 6 secciones rotas → 0):
+  - `preprocessAbbreviation` cortaba el `=expr` en `(`/`[`: ahora consume entrecomillados y `( ) [ ] { }` balanceados como parte del expr (`=partial "icono.html" (dict …)` ya no revienta emmet).
+  - Varias `{{ … }}` seguidas en un mismo nodo de texto se servían fundidas en una sola plantilla rota; ahora se sirven como bloque crudo `={{ a }} {{ b }}` y se restauran verbatim.
+  - Las clases con corchetes (`[&::-webkit-details-marker]:hidden`, `to-[#fbeee8]`) no admiten sintaxis `.cls` (emmet falla con `\[`): si alguna clase no es "dot-safe", todo el `class` se emite entrecomillado (`[class="…"]`), que emmet sí soporta.
+  - Valores de atributo: literales van con `=` + entrecomillado con escapes de emmet (`\`, `"`, `\$`); plantillas puras que son variable del .md van como `==nombre` (el placeholder interno usa `=` simple porque emmet rechaza `==`); plantillas con espacios/pipes van entrecomilladas con las llaves (`href="{{ $b.url | safeURL }}"`); los mixtos (`aria-label="{{ $v.n }} de 5"`) sobreviven verbatim.
+  - `POST /structure` valida ahora el round-trip re-expandiendo la abreviatura servida por segmentos y devuelve `roundTrip: { ok, error? }` (si falla, log en el puente y aviso en el panel); `POST /structure-apply` indica **qué sección** (`---`) rompe en el error 400.
+
+### Tests
+- 11 nuevos en `test/structure.test.js` (98 en total, en verde): round-trip de `=partial … (dict …)`, bloque crudo multi-`{{ }}`, clases con `[ ]`, atributo mixto con `$`, `href` con pipes, `href==url`, clases `.cls` con `\:`/`/`; guarda de llaves a mano; `/structure` devuelve `roundTrip.ok`; error de apply con nº de sección; aviso en el cliente. Verificado además con un harness read-only sobre los 7 sections reales de osteo: 14/14 round-trip ok.
+
 ## [0.13.6] - 2026-12-17
 
 ### Corregido

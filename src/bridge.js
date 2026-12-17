@@ -1267,7 +1267,7 @@ async function handleEmmet(req, res, emmetSnippets, emmetVars) {
 /* en el emmet visible (es identidad interna); sí en internalAbbreviation */
 /* ------------------------------------------------------------------ */
 
-async function handleStructure(req, res, layoutsDir, emmetVars) {
+async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
   let body;
   try {
     body = JSON.parse(await readBody(req, 64 * 1024));
@@ -1311,6 +1311,20 @@ async function handleStructure(req, res, layoutsDir, emmetVars) {
   const localVars = [...new Set([...target.html.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)].map(m => m[1]))];
   const ser = serializeRoot(root, aliases, { showClasses, rangeCheck, localVars });
 
+  // v0.13.7 (issue #6): validar el round-trip — la abreviatura servida debe re-expandirse
+  // sola (preprocess + emmet por segmentos `---`). Si falla, se loguea el error y se avisa
+  // en la respuesta (roundTrip.ok=false) para no servir una vista que el apply rompería.
+  let roundTrip = { ok: true };
+  try {
+    for (const seg of splitSections(ser.abbreviation)) {
+      const pre = preprocessAbbreviation(seg, localVars);
+      expandEmmet(pre.abbr, emmetSnippets);
+    }
+  } catch (err) {
+    roundTrip = { ok: false, error: String(err.message).split('\n')[0] };
+    console.error('[structure] round-trip roto en', relFile, 'dv=' + ((root.attribs || {})[DV_ATTR] || '?') + ':', roundTrip.error);
+  }
+
   return sendJson(res, 200, {
     ok: true,
     file: relFile,
@@ -1325,6 +1339,7 @@ async function handleStructure(req, res, layoutsDir, emmetVars) {
     hasHtmlComments: ser.hasHtmlComments,
     localVars,
     literalVars: ser.literalVars,
+    roundTrip,
     html: rootHtml
   });
 }
@@ -1412,18 +1427,21 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     // variables locales del layout ({{ $hero := … }}): quitan el $ en la vista
     // y se lo devuelven al expandir
     const localVars = [...new Set([...target.html.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)].map(m => m[1]))];
-    for (const seg of segments) {
+    for (let si = 0; si < segments.length; si++) {
+      const seg = segments[si];
+      const segTag = segments.length > 1 ? ` (sección ${si + 1} de ${segments.length})` : '';
       let pre;
       try {
         pre = preprocessAbbreviation(seg, localVars);
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: String(err.message) });
+        return sendJson(res, 400, { ok: false, error: String(err.message) + segTag });
       }
       let h;
       try {
         h = expandEmmet(pre.abbr, emmetSnippets);
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: 'Abreviatura Emmet inválida: ' + String(err.message).split('\n')[0] });
+        // v0.13.7 (issue #6): el error dice QUÉ sección rompe, no un genérico
+        return sendJson(res, 400, { ok: false, error: 'Abreviatura Emmet inválida' + segTag + ': ' + String(err.message).split('\n')[0] });
       }
       h = postprocessHtml(h, aliases, pre.tpls, localVars);
       if (!/href/i.test(pre.abbr)) h = h.replace(/<a\b([^>]*?)\shref=""(?=[^>]*>)/g, '<a$1');
@@ -1596,7 +1614,7 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetV
     }
 
     if (req.method === 'POST' && url.pathname === '/structure') {
-      await handleStructure(req, res, layoutsDir, emmetVars);
+      await handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars);
       return;
     }
 
