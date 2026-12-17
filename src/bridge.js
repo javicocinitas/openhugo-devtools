@@ -188,20 +188,48 @@ function selectorVariants(selector) {
   return variants;
 }
 
+/**
+ * Rangos [start, end) de TODO constructo {{ … }} del archivo (plantillas y también
+ * comentarios Hugo, que parse5 puede confundir con HTML si llevan tags dentro).
+ * Sirve para detectar nodos que parse5 ha "visto" DENTRO de un string (p. ej. el
+ * <svg> de un printf, de un comentario Hugo o de `{{ $svg.Content | safeHTML }}`
+ * servido desde assets/): esos nodos no están escritos literalmente en el layout
+ * y no se pueden editar con splice (issue #5).
+ */
+function templateRanges(html) {
+  const ranges = [];
+  const tRe = /\{\{-?[\s\S]*?-?\}\}/g;
+  let m;
+  while ((m = tRe.exec(html)) !== null) ranges.push([m.index, m.index + m[0].length]);
+  return ranges;
+}
+
+const offsetInRanges = (ranges, off) => ranges.some(([a, b]) => off >= a && off < b);
+
+const FROM_TEMPLATE_HINT = 'El nodo no está escrito literalmente en el layout (viene de una plantilla {{ … }}, p. ej. un <svg> servido desde assets/ vía partial con resources.Get). Edita el asset a mano (assets/icons/….svg) o selecciona el contenedor con data-dv (el svg hereda tamaño/color por currentColor).';
+
 /** Localiza el nodo en un HTML dado probando variantes del selector. */
 function locateInHtml(html, selector, index) {
   const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
+  const tRanges = templateRanges(html);
+  let rejected = null;
   for (const variant of selectorVariants(selector)) {
     let $t;
     try { $t = $(variant).eq(index); } catch { continue; }
     if ($t.length > 0) {
       const node = $t.get(0);
       if (node.sourceCodeLocation && node.sourceCodeLocation.startTag) {
+        const off = node.sourceCodeLocation.startTag.startOffset;
+        // v0.13.8 (issue #5): match dentro de {{ … }} → no es HTML real del layout; se rechaza
+        if (offsetInRanges(tRanges, off)) {
+          if (!rejected) rejected = { usedSelector: variant };
+          continue;
+        }
         return { node, usedSelector: variant };
       }
     }
   }
-  return null;
+  return rejected ? { rejected: true, usedSelector: rejected.usedSelector } : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -529,6 +557,7 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
 
   // 1) archivo pedido primero, luego el resto de layouts/ (partials incluidos)
   const candidates = [absPath, ...listLayoutFiles(layoutsDir).filter(f => f !== absPath)];
+  let sawTemplate = null; // v0.13.8 (issue #5): match sólo dentro de {{ … }} (assets vía partial)
 
   for (const file of candidates) {
     let html;
@@ -592,6 +621,11 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       }
     } else {
       const found = locateInHtml(html, cleanSelector, idx);
+      if (found && found.rejected) {
+        // v0.13.8: dentro de {{ … }} no es HTML real → no se escribe ahí
+        if (!sawTemplate) sawTemplate = { file, usedSelector: found.usedSelector };
+        continue;
+      }
       if (found) {
         const loc = found.node.sourceCodeLocation;
         const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
@@ -708,6 +742,18 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
     });
   }
 
+  if (!hasDv && sawTemplate) {
+    // v0.13.8 (issue #5): el selector sólo existe dentro de una plantilla {{ … }} (p. ej.
+    // svg servido desde assets/ vía partial): escritura bloqueada con aviso claro
+    const rel = path.relative(layoutsDir, sawTemplate.file).split(path.sep).join('/');
+    return sendJson(res, 409, {
+      ok: false,
+      fromTemplate: true,
+      error: `El elemento "${sawTemplate.usedSelector}" sólo existe dentro de una plantilla {{ … }} en ${rel}: no está escrito literalmente en ningún layout. Archivo no modificado.`,
+      hint: FROM_TEMPLATE_HINT
+    });
+  }
+
   if (hasDv) {
     return sendJson(res, 404, {
       ok: false,
@@ -772,6 +818,7 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
   }
   const idx = Number.isInteger(index) ? index : 0;
   const candidates = [absPath, ...listLayoutFiles(layoutsDir).filter(f => f !== absPath)];
+  let sawTemplate = null; // v0.13.8 (issue #5): match sólo dentro de {{ … }} (assets vía partial)
   for (const file of candidates) {
     let html;
     try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
@@ -790,6 +837,10 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
       loc = { rootTag: cleanSelector, inRange: false };
     } else {
       const found = locateInHtml(html, cleanSelector, idx);
+      if (found && found.rejected) {
+        if (!sawTemplate) sawTemplate = { file, usedSelector: found.usedSelector };
+        continue;
+      }
       if (found) {
         const l = found.node.sourceCodeLocation;
         const startOffset = l.startTag ? l.startTag.startOffset : (l.startOffset || 0);
@@ -810,10 +861,27 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
       };
     }
   }
+  if (!hasDv && sawTemplate) {
+    // v0.13.8 (issue #5): el selector sólo existe dentro de una plantilla {{ … }} (p. ej.
+    // svg servido desde assets/ vía partial): no se puede editar con splice → 409 claro
+    const rel = path.relative(layoutsDir, sawTemplate.file).split(path.sep).join('/');
+    return {
+      error: `El elemento "${sawTemplate.usedSelector}" sólo existe dentro de una plantilla {{ … }} en ${rel}: no está escrito literalmente en ningún layout. Nada modificado.`,
+      status: 409,
+      fromTemplate: true,
+      file: sawTemplate.file,
+      hint: FROM_TEMPLATE_HINT
+    };
+  }
   if (hasDv) {
     return { error: `${DV_ATTR}="${dv}" no encontrado en ningún layout (¿elemento borrado o movido?)`, status: 404 };
   }
   return { error: `No se encontró el elemento: ${selector}[${idx}] en ningún layout`, status: 404 };
+}
+
+/** Campos extra de error cuando el target cayó en una plantilla (issue #5). */
+function targetExtra(target) {
+  return target.fromTemplate ? { fromTemplate: true, hint: target.hint } : {};
 }
 
 /** Escribe output en file si la guarda de plantillas lo permite. */
@@ -858,7 +926,7 @@ async function handleAssignId(req, res, layoutsDir) {
   }
 
   const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
-  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   const relFile = path.relative(layoutsDir, target.file).split(path.sep).join('/');
 
@@ -961,7 +1029,18 @@ async function handleLocate(req, res, layoutsDir) {
   }
 
   const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
-  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+  // v0.13.8 (issue #5): /locate es de sólo lectura — si el match cae dentro de {{ … }}
+  // (assets vía partial) se avisa con fromTemplate en vez de devolver el archivo falso
+  if (target.fromTemplate) {
+    return sendJson(res, 200, {
+      ok: true,
+      fromTemplate: true,
+      file: path.relative(layoutsDir, target.file).split(path.sep).join('/'),
+      selector: target.usedSelector,
+      hint: target.hint
+    });
+  }
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   return sendJson(res, 200, {
     ok: true,
@@ -992,7 +1071,7 @@ async function handleDelete(req, res, layoutsDir) {
   }
 
   const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
-  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
     return sendJson(res, 400, { ok: false, error: `No se puede borrar <${target.rootTag}> con /delete` });
@@ -1055,7 +1134,7 @@ async function handleInsertHtml(req, res, layoutsDir) {
   }
 
   const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
-  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   // El bloque nuevo recibe data-dv automático (raíz del fragmento) para poder
   // referenciarlo después. Dentro de {{ range }} no se asigna (se repetiría en el DOM).
@@ -1282,7 +1361,7 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
   }
 
   const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
-  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
     return sendJson(res, 400, { ok: false, error: 'Selecciona un elemento dentro de la página (no body/html) para ver su estructura' });
@@ -1371,7 +1450,7 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
   }
 
   const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
-  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error });
+  if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
     return sendJson(res, 400, { ok: false, error: 'No se puede editar la estructura de body/html desde aquí' });
@@ -1708,6 +1787,9 @@ module.exports = {
   isInRange,
   locateByDvId,
   locateByDvInFile,
+  templateRanges,
+  offsetInRanges,
+  FROM_TEMPLATE_HINT,
   spliceDvAttr,
   spliceDvAttrRoot,
   spliceDvAndClassAttr,

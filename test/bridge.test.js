@@ -952,3 +952,76 @@ test('GET /visual-inspector.js manda Cache-Control: no-store (el navegador no ca
   assert.strictEqual(res.headers.get('cache-control'), 'no-store');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
+
+/* ------------------------------------------------------------------ */
+/* v0.13.8 (issue #5): nodos servidos desde assets/ vía partial ({{ … }}) */
+/* ------------------------------------------------------------------ */
+
+test('templateRanges: rangos {{ … }} excluyendo comentarios Hugo; locateInHtml rechaza matches dentro', () => {
+  const { templateRanges, offsetInRanges, locateInHtml } = require('../src/bridge.js');
+  const html = '{{/* openhugo-devtools:dv-next=5 */}}\n{{ if .X }}<div class="a">{{ end }}\n{{ printf `<svg viewBox="0 0 24 24"><path d="M1"/></svg>` | safeHTML }}\n';
+  const r = templateRanges(html);
+  assert.ok(offsetInRanges(r, html.indexOf('<svg')), 'el <svg> dentro del string printf está dentro de {{ … }}');
+  assert.ok(offsetInRanges(r, html.indexOf('dv-next')), 'el comentario Hugo {{/* … */}} también es un rango {{ … }} (un <svg> dentro de él no es editable)');
+  assert.ok(!offsetInRanges(r, html.indexOf('<div')), 'un <div> real entre plantillas NO está dentro de rango');
+  const found = locateInHtml(html, 'svg', 0);
+  assert.ok(found && found.rejected === true, 'locateInHtml devuelve { rejected } para el svg del string');
+  const okDiv = locateInHtml(html, 'div', 0);
+  assert.ok(okDiv && okDiv.node && okDiv.node.tagName === 'div', 'el div real sí se localiza');
+});
+
+test('issue #5: locate devuelve fromTemplate+aviso y save/structure bloquean (409) sin tocar el partial', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'partials', 'icono.html'),
+    '{{- /* Icono: la clase se inyecta en el tag <svg> */ -}}\n{{- with resources.Get (printf "icons/%s.svg" $nombre) -}}\n{{-   $svg := .Content -}}\n{{-   if $clase -}}{{- $svg = replaceRE "<svg" (printf "<svg class=\\"%s\\"" $clase) $svg -}}{{- end -}}\n{{-   $svg | safeHTML -}}\n{{- end -}}\n'
+  );
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n<header><span data-dv="1">{{ partial "icono.html" . }}</span></header>\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const icono = path.join(dir, 'layouts', 'partials', 'icono.html');
+  const before = fs.readFileSync(icono, 'utf8');
+
+  // /locate (sólo lectura): 200 con fromTemplate + hint + archivo donde cayó
+  const loc = await post(base, '/locate', { filePath: 'layouts/index.html', selector: 'svg', index: 0 });
+  assert.strictEqual(loc.status, 200);
+  assert.strictEqual(loc.body.fromTemplate, true);
+  assert.ok(loc.body.file.includes('icono.html'));
+  assert.ok(loc.body.hint.includes('assets'));
+
+  // /save: 409 fromTemplate, archivo intacto
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'svg', index: 0, newClasses: 'fill-red-500' });
+  assert.strictEqual(r.status, 409);
+  assert.strictEqual(r.body.fromTemplate, true);
+  assert.ok(r.body.error.includes('{{ … }}'));
+  assert.strictEqual(fs.readFileSync(icono, 'utf8'), before, 'el partial no se tocó');
+
+  // /structure y /delete: 409 fromTemplate también
+  const st = await post(base, '/structure', { filePath: 'layouts/index.html', selector: 'svg', index: 0 });
+  assert.strictEqual(st.status, 409);
+  assert.strictEqual(st.body.fromTemplate, true);
+  const del = await post(base, '/delete', { filePath: 'layouts/index.html', selector: 'svg', index: 0 });
+  assert.strictEqual(del.status, 409);
+  assert.strictEqual(del.body.fromTemplate, true);
+  assert.strictEqual(fs.readFileSync(icono, 'utf8'), before);
+
+  // un elemento real del layout sigue funcionando
+  const ok = await post(base, '/locate', { filePath: 'layouts/index.html', selector: 'span', index: 0 });
+  assert.strictEqual(ok.status, 200);
+  assert.ok(!ok.body.fromTemplate);
+  assert.ok(ok.body.file.includes('index.html'));
+
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('issue #5: el cliente muestra el aviso fromTemplate al seleccionar el svg', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('j.fromTemplate'), 'el handler de /locate distingue fromTemplate');
+  assert.ok(text.includes('assets/'), 'el aviso menciona assets/');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});

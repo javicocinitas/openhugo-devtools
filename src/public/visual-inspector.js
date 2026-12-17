@@ -852,6 +852,13 @@
         .then(r => r.json())
         .then(j => {
           if (!currentTarget || !j || !j.ok) return;
+          // v0.13.8 (issue #5): el nodo viene de una plantilla {{ … }} (p. ej. svg servido
+          // desde assets/ vía partial): no es editable desde el inspector
+          if (j.fromTemplate) {
+            inrangeEl.textContent = (j.hint || 'Este nodo no está escrito en el layout (viene de {{ … }}, p. ej. assets/ vía partial).') + ' Archivo: ' + (j.file || '—') + '.';
+            inrangeEl.style.display = '';
+            return;
+          }
           currentInRange = !!j.inRange;
           if (currentInRange) {
             inrangeEl.textContent = 'dentro de {{ range }}: plantilla compartida — no lleva data-dv. Textos/url/clases por instancia: ' + guessContentFile() + '. Cambiar la plantilla afecta a todos los elementos del bucle.';

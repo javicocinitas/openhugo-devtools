@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.8] - 2026-12-17
+
+### Corregido
+- **Seleccionar un nodo servido desde `assets/` vía partial (p. ej. el `<svg>` de `partials/icono.html` con `resources.Get`) ya no aterriza en el partial ni se puede escribir ahí (issue #5).** Antes, parse5 "veía" el `<svg …>` dentro de los strings/comentarios `{{ … }}` del partial como un nodo real con offsets, así que `/locate` devolvía `partials/icono.html` y `/structure` servía un emmet corrupto con fragmentos del `printf`/`replaceRE`; un `/save` podía chocar con el guard de `{{ }}` (500) o peor. Ahora el puente calcula los rangos `{{ … }}` del archivo (`templateRanges`, comentarios Hugo incluidos) y **rechaza todo match cuyo startTag cae dentro**: `/locate` responde `200 { fromTemplate: true, hint, file }` (sólo lectura, el panel muestra el aviso: "edita el asset a mano o selecciona el contenedor con `data-dv`"), y las escrituras (`/save`, `/delete`, `/structure`, `/structure-apply`, `/assign-id`) devuelven **409 `fromTemplate`** con el aviso y **sin tocar ningún archivo**.
+
+### Tests
+- 3 nuevos en `test/bridge.test.js` (101 en total, en verde): `templateRanges`/`locateInHtml` (svg dentro de `{{ … }}` → `rejected`; `<div>` real entre plantillas → sí), end-to-end con un partial tipo `icono.html` real (`/locate` 200 `fromTemplate`, `/save`+`/structure`+`/delete` 409 y archivo intacto, elemento real del index sigue OK), y aviso `fromTemplate` en el cliente servido.
+
 ## [0.13.7] - 2026-12-17
 
 ### Corregido
