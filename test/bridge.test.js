@@ -1036,6 +1036,11 @@ test('templateRanges: rangos {{ … }} excluyendo comentarios Hugo; locateInHtml
   assert.ok(offsetInRanges(r, html.indexOf('<svg')), 'el <svg> dentro del string printf está dentro de {{ … }}');
   assert.ok(offsetInRanges(r, html.indexOf('dv-next')), 'el comentario Hugo {{/* … */}} también es un rango {{ … }} (un <svg> dentro de él no es editable)');
   assert.ok(!offsetInRanges(r, html.indexOf('<div')), 'un <div> real entre plantillas NO está dentro de rango');
+  // comentario Hugo con {{ }} DENTRO (cabecera tipo icono.html): el <svg> del comentario queda cubierto
+  const html2 = '{{- /* Uso: {{ partial "icono.html" . }} — tag <svg> */ -}}\n<p>real</p>\n';
+  const r2 = templateRanges(html2);
+  assert.ok(offsetInRanges(r2, html2.indexOf('<svg')), 'un {{ … }} dentro de un comentario Hugo no rompe el rango del comentario');
+  assert.ok(!offsetInRanges(r2, html2.indexOf('<p>')), 'el <p> real fuera del comentario NO está en rango');
   const found = locateInHtml(html, 'svg', 0);
   assert.ok(found && found.rejected === true, 'locateInHtml devuelve { rejected } para el svg del string');
   const okDiv = locateInHtml(html, 'div', 0);

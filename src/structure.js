@@ -598,7 +598,7 @@ function matchDvIntoFragment(newHtml, oldRootHtml, firstDv, opts) {
 /* ------------------------------------------------------------------ */
 
 function stripHugoCommentsLocal(s) {
-  return String(s).replace(/\{\{-?\s*\/\*[\s\S]*?\*\/-?\}\}/g, '');
+  return String(s).replace(/\{\{-?\s*\/\*[\s\S]*?\*\/\s*-?\s*\}\}/g, '');
 }
 
 function tplCounts(s) {

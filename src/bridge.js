@@ -273,10 +273,18 @@ function selectorVariants(selector) {
  */
 function templateRanges(html) {
   const ranges = [];
-  const tRe = /\{\{-?[\s\S]*?-?\}\}/g;
+  // comentarios Hugo PRIMERO (pueden llevar {{ … }} dentro, p. ej. la cabecera de
+  // icono.html: un <svg> dentro del comentario tampoco es editable)
+  const cRe = /\{\{-?\s*\/\*[\s\S]*?\*\/\s*-?\s*\}\}/g;
   let m;
-  while ((m = tRe.exec(html)) !== null) ranges.push([m.index, m.index + m[0].length]);
-  return ranges;
+  while ((m = cRe.exec(html)) !== null) ranges.push([m.index, m.index + m[0].length]);
+  const tRe = /\{\{-?[\s\S]*?-?\}\}/g;
+  while ((m = tRe.exec(html)) !== null) {
+    const s = m.index, e = m.index + m[0].length;
+    if (ranges.some(([a, b]) => s >= a && e <= b)) continue; // dentro de un comentario Hugo
+    ranges.push([s, e]);
+  }
+  return ranges.sort((a, b) => a[0] - b[0]);
 }
 
 const offsetInRanges = (ranges, off) => ranges.some(([a, b]) => off >= a && off < b);
@@ -318,13 +326,13 @@ const DV_ATTR = 'data-dv';
 // OJO: como comentario HTML <!-- --> rompía las plantillas {{ define }}: el texto
 // literal fuera del bloque define hace que Hugo ya no envuelva con baseof.html y
 // la página queda en blanco. Por eso siempre comentario Hugo, nunca HTML.
-const DV_NEXT_RE = /\{\{-?\s*\/\*\s*openhugo-devtools:dv-next=(\d+)\s*\*\/-?\}\}/;
+const DV_NEXT_RE = /\{\{-?\s*\/\*\s*openhugo-devtools:dv-next=(\d+)\s*\*\/\s*-?\s*\}\}/;
 // Marcador antiguo (comentario HTML) — sólo se lee para migrar; nunca se escribe.
 const DV_NEXT_LEGACY_RE = /<!--\s*openhugo-devtools:dv-next=(\d+)\s*-->/;
 
 /** Quita los comentarios Hugo antes de contar aperturas {{ }} (la guarda de plantillas). */
 function stripHugoComments(s) {
-  return s.replace(/\{\{-?\s*\/\*[\s\S]*?\*\/-?\}\}/g, '');
+  return s.replace(/\{\{-?\s*\/\*[\s\S]*?\*\/\s*-?\s*\}\}/g, '');
 }
 
 /** Todos los valores de data-dv presentes en el HTML, en orden de aparición. */
