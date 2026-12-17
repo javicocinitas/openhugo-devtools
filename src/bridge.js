@@ -487,6 +487,26 @@ function spliceRootTag(html, tag, classAttr) {
   return html.slice(0, m.index) + newTag + html.slice(m.index + tagStr.length);
 }
 
+const CLASS_TPL_HINT = 'La clase de este elemento viene de una variable Hugo (class="{{ … }}"). No se puede editar desde el inspector: cámbiala en el .md de la página (content/…) o en la plantilla del {{ range }}.';
+
+/** Texto crudo del atributo class del nodo ('' si no tiene). */
+function classAttrText(html, node) {
+  const loc = node && node.sourceCodeLocation;
+  const a = loc && loc.attrs && loc.attrs.class;
+  return a ? html.slice(a.startOffset, a.endOffset) : '';
+}
+
+/** v0.13.10 (issue #2): si el class del nodo es una plantilla {{ … }}, 500 con aviso claro (antes: genérico "cambiaría las plantillas Hugo"). */
+function classTemplateGuard(html, node) {
+  if (node && /\{\{/.test(classAttrText(html, node))) {
+    return {
+      error: 'Abortado: el atributo class de este elemento es una plantilla Hugo (class="{{ … }}"). Archivo no modificado.',
+      hint: CLASS_TPL_HINT
+    };
+  }
+  return null;
+}
+
 /** Aplica el splice del atributo class sobre el texto original usando offsets. */
 function spliceClassAttr(html, node, classAttr) {
   const loc = node.sourceCodeLocation;
@@ -663,6 +683,8 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         output = spliceRootTag(html, loc.rootTag, classAttr);
         usedSelector = loc.rootTag;
       } else {
+        const guard = classTemplateGuard(html, loc.node); // v0.13.10 (issue #2)
+        if (guard) return sendJson(res, 500, { ok: false, ...guard });
         output = spliceClassAttr(html, loc.node, classAttr);
       }
     } else if (cleanSelector === 'body' || cleanSelector === 'html') {
@@ -702,6 +724,8 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
         inRange = isInRange(html, startOffset);
         usedSelector = found.usedSelector;
+        const guard = classTemplateGuard(html, found.node); // v0.13.10 (issue #2): class="{{ … }}" → 500 con hint
+        if (guard) return sendJson(res, 500, { ok: false, ...guard });
         const existingDv = found.node.attribs && found.node.attribs[DV_ATTR];
         if (existingDv) {
           // Ya tenía data-dv en el layout (el payload no lo traía): sólo class

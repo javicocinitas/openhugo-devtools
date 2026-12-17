@@ -79,3 +79,15 @@ test('GET /visual-inspector.js v0.13.6: el caret se preserva al escribir dentro 
   server.closeAllConnections && server.closeAllConnections();
   server.close();
 });
+
+test('GET /visual-inspector.js v0.13.10: el 500 de class="{{ … }}" se muestra como aviso ámbar con hint', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('.vi-toast.warn'), 'estilo warn (ámbar) para avisos');
+  assert.ok(/showToast\('Error: ' \+ \(result\.error[^)]*\) \+ \(result\.hint \? ' — ' \+ result\.hint : ''\), 'warn', 5000\)/.test(text), 'el error de /save incluye el hint y dura 5s');
+  assert.ok(text.includes("j.hint ? ' — ' + j.hint : ''"), 'el error de /structure-apply también incluye hint');
+  server.closeAllConnections && server.closeAllConnections();
+  server.close();
+});

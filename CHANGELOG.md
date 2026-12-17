@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.10] - 2026-12-17
+
+### Corregido
+- **El 500 al guardar sobre un `class="{{ … }}"` ahora se entiende (issue #2).** El puente detecta antes de escribir que el atributo class del elemento es una plantilla Hugo y devuelve `500 { error, hint }`: el `hint` explica que la clase viene de una variable Hugo y que hay que editarla en el `.md` de la página (`content/…`) o en la plantilla del `{{ range }}`. El panel muestra el error **como toast ámbar (`vi-toast.warn`) de 5 s** incluyendo el `hint` (antes: toast genérico de 2 s que parecía "no guardar" y se perdía la preview al recargar). El archivo queda intacto, como siempre. El error de `/structure-apply` también muestra `hint` si lo trae.
+
+### Tests
+- 2 nuevos (106 en total, en verde): `/save` sobre `class="{{ $b.clase }}"` → 500 con `hint` mencionando el `.md` y archivo intacto; el cliente servido tiene `.vi-toast.warn` y el toast de error de save/apply con `hint` a 5 s.
+
 ## [0.13.9] - 2026-12-17
 
 ### Cambiado

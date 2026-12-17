@@ -1097,3 +1097,28 @@ test('issue #5: el cliente muestra el aviso fromTemplate al seleccionar el svg',
   assert.ok(text.includes('assets/'), 'el aviso menciona assets/');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
+
+/* ------------------------------------------------------------------ */
+/* v0.13.10 (issue #2): class="{{ … }}" → 500 con hint claro            */
+/* ------------------------------------------------------------------ */
+
+test('issue #2: /save sobre class="{{ … }}" → 500 con hint (editar la variable en el .md), archivo intacto', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'partials', 'boton.html'),
+    '{{ $b := .boton }}\n<a href="{{ $b.url | safeURL }}" class="{{ $b.clase }}">x</a>\n'
+  );
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ range .Params.botones }}{{ partial "boton.html" (dict "boton" .) }}{{ end }}\n{{ end }}\n'
+  );
+  const { server, base } = await startBridge(dir);
+  const f = path.join(dir, 'layouts', 'partials', 'boton.html');
+  const before = fs.readFileSync(f, 'utf8');
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'a', index: 0, newClasses: 'px-2' });
+  assert.strictEqual(r.status, 500);
+  assert.ok(r.body.error.includes('plantilla Hugo'), 'el error nombra la causa: ' + r.body.error);
+  assert.ok(r.body.hint && r.body.hint.includes('.md'), 'el hint dice que se edita en el .md');
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), before, 'archivo intacto');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});

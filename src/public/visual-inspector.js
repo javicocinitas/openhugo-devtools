@@ -371,6 +371,7 @@
       }
       .vi-toast.show { opacity: 1; }
       .vi-toast.success { background: #10b981; color: #ffffff; border-color: #10b981; }
+      .vi-toast.warn { background: #b45309; color: #ffffff; border-color: #b45309; } /* v0.13.10: avisos (p. ej. class="{{ … }}") visibles más tiempo */
       #${FLOAT_BTN_ID} {
         position: fixed; right: 24px; bottom: 24px; width: 48px; height: 48px;
         background: #ef4444; border: 2px solid #dc2626; border-radius: 12px;
@@ -773,12 +774,12 @@
       textarea: !!textarea, btnClose: !!btnClose, btnSave: !!btnSave
     });
 
-    function showToast(msg, cls) {
+    function showToast(msg, cls, ms) {
       toast.textContent = msg;
       if (cls) toast.className = 'vi-toast ' + cls;
       else toast.className = 'vi-toast';
       toast.classList.add('show');
-      setTimeout(() => toast.classList.remove('show'), 2000);
+      setTimeout(() => toast.classList.remove('show'), ms || 2000); // v0.13.10: avisos con ms propio (más visibles)
     }
 
     // Muestra una pestaña y oculta las demás (.vi-tab-page.show)
@@ -1025,7 +1026,9 @@
           updateCompHint();
           updateTypoHint();
         } else {
-          showToast('Error: ' + (result.error || 'desconocido'));
+          // v0.13.10 (issue #2): el 500 de class="{{ … }}" (u otros) se muestra como aviso
+          // ámbar visible con el hint del puente (qué hacer: editar la variable en el .md)
+          showToast('Error: ' + (result.error || 'desconocido') + (result.hint ? ' — ' + result.hint : ''), 'warn', 5000);
         }
       } catch (err) {
         showToast('No se pudo contactar con el puente (puerto 3000)');
@@ -1182,7 +1185,7 @@
           clearEmmetPreview();
           loadStructure(emmetClassesChk.checked); // refrescar el editor con lo que quedó en disco
         } else {
-          showToast('Error: ' + (j.error || 'desconocido'));
+          showToast('Error: ' + (j.error || 'desconocido') + (j.hint ? ' — ' + j.hint : ''), 'warn', 5000); // v0.13.10
         }
       } catch (err) {
         showToast('No se pudo contactar con el puente (puerto 3000)');
