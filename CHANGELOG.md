@@ -2,6 +2,16 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.9] - 2026-12-17
+
+### Cambiado
+- **Localización con home compuesta por partials (issue #1).** Los candidatos sin `data-dv` ahora son **la página: el layout pedido + sus partials (`{{ partial "…" }}`, transitivos, en orden de uso) + `baseof.html`**, antes que cualquier otro archivo de `layouts/**`. Con `index.html` hecho sólo de `{{ partial … }}`, un selector posicional ya no aterriza en el partial alfabéticamente anterior: `/structure` y `/save` de `section:nth-child(1)` caen en el partial correcto (p. ej. `hero.html`, no `contacto.html`).
+- **Escrituras sin `data-dv` fuera de la página → 409 `needsDv`** (antes escribían en el primer archivo que casara, a veces el equivocado, y el auto-assign de `data-dv` se hacía ahí). Mensaje con el archivo real y la instrucción de etiquetar con `data-dv`. Las lecturas (`/locate`, `/structure`) siguen pudiendo caer al global, pero marcan `fallbackGlobal: true` en la respuesta. Con `dv` no cambia nada (locate por dv, sin fallback).
+- **Unicidad global de `data-dv`** en `layouts/**` al auto-asignar (`/save`, `/assign-id`, `/insert-html`, `/structure-apply`): el id elegido es el máximo global (marcadores incluidos) y el marcador `dv-next` del archivo nunca retrocede bajo él (`withDvNextMarkerAtLeast`).
+
+### Tests
+- 4 nuevos/actualizados en `test/bridge.test.js` (104 en total, en verde): home-por-partials (structure/save en el partial referenciado, dv autoasignado 58 sin pisar el 57 de otro partial, contacto intacto), 409 `needsDv` en partial no referenciado con archivo intacto, `pageLayoutCandidates` (orden, transitivo, baseof, anti-traversal), `/locate` con `fallbackGlobal` en lectura y 409 en escritura.
+
 ## [0.13.8] - 2026-12-17
 
 ### Corregido

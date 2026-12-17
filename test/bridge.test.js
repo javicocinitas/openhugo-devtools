@@ -138,7 +138,7 @@ test('fallback: selector con nth-child(3) dentro de plantilla única (range) edi
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
-test('búsqueda global: encuentra el selector en un partial aunque filePath apunte a otro archivo', async () => {
+test('issue #1: /save sin dv cuyo match sólo existe en un partial NO referenciado → 409 needsDv, archivo intacto', async () => {
   const dir = makeProject();
   fs.writeFileSync(
     path.join(dir, 'layouts', 'partials', 'card.html'),
@@ -146,15 +146,87 @@ test('búsqueda global: encuentra el selector en un partial aunque filePath apun
   );
   const { server, base } = await startBridge(dir);
   const r = await postSave(base, {
-    filePath: 'layouts/index.html',           // archivo "equivocado" a propósito
-    selector: 'article.card > div.card-body',
+    filePath: 'layouts/index.html',           // index.html no referencia card.html
+    selector: 'article > div',
     index: 0,
     newClasses: 'card-body global'
   });
-  assert.strictEqual(r.body.ok, true);
-  assert.strictEqual(r.body.file, 'partials/card.html'); // edited el partial real
+  assert.strictEqual(r.status, 409); // antes: 200 escribiendo en el archivo equivocado
+  assert.strictEqual(r.body.needsDv, true);
+  assert.ok(r.body.error.includes('data-dv'));
   const after = fs.readFileSync(path.join(dir, 'layouts', 'partials', 'card.html'), 'utf8');
-  assert.ok(after.includes('class="card-body global"'));
+  assert.ok(!after.includes('card-body global'), 'el partial no se tocó');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('issue #1: home por partials — sin dv, /structure y /save caen en el partial REFERENCIADO (en orden de uso), no en otro', async () => {
+  const dir = makeProject();
+  // index.html sólo compone partials (como osteo): hero antes que contacto
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ partial "hero.html" . }}\n{{ partial "contacto.html" . }}\n{{ end }}\n'
+  );
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'hero.html'), '<section class="hero"><h1>Hero</h1></section>\n');
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'contacto.html'), '<section class="faq" data-dv="57"><h2>FAQ</h2></section>\n');
+  const { server, base } = await startBridge(dir);
+
+  // /structure con selector posicional → hero.html (antes devolvía contacto.html, el alfabéticamente anterior)
+  const st = await post(base, '/structure', { filePath: 'layouts/index.html', selector: 'section:nth-child(1)', index: 0 });
+  assert.strictEqual(st.status, 200);
+  assert.strictEqual(st.body.file, 'partials/hero.html');
+  assert.ok(st.body.abbreviation.includes('h1=hero'), 'el texto hardcodeado se sirve como variable (h1=hero)');
+  assert.strictEqual(st.body.fallbackGlobal, false);
+
+  // /save sin dv → escribe en hero.html y asigna dv GLOBAL (contacto ya tiene el 57)
+  const r = await postSave(base, { filePath: 'layouts/index.html', selector: 'section:nth-child(1) > h1', index: 0, newClasses: 'text-4xl' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.file, 'partials/hero.html');
+  assert.strictEqual(r.body.assignedDv, '58', 'el dv autoasignado no pisa el 57 de otro partial (unicidad global)');
+  const hero = fs.readFileSync(path.join(dir, 'layouts', 'partials', 'hero.html'), 'utf8');
+  assert.ok(hero.includes('data-dv="58"') && hero.includes('class="text-4xl"'));
+  const contacto = fs.readFileSync(path.join(dir, 'layouts', 'partials', 'contacto.html'), 'utf8');
+  assert.ok(!contacto.includes('text-4xl'), 'contacto.html intacto');
+
+  // /locate (lectura) también prefiere la página: h2 sólo existe en contacto.html (referenciado)
+  const loc = await post(base, '/locate', { filePath: 'layouts/index.html', selector: 'h2', index: 0 });
+  assert.strictEqual(loc.status, 200);
+  assert.strictEqual(loc.body.file, 'partials/contacto.html'); // está referenciado → dentro de la página
+  assert.strictEqual(loc.body.fallbackGlobal, false);
+
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
+test('issue #1: pageLayoutCandidates — layout + partials transitivos en orden + baseof, con anti-traversal', () => {
+  const { pageLayoutCandidates, partialsReferencedIn } = require('../src/bridge.js');
+  const dir = makeProject();
+  fs.writeFileSync(
+    path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ partial "hero.html" . }}\n{{ partial "../fuera.html" . }}\n{{ end }}\n'
+  );
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'hero.html'), '<section>{{ partial "card.html" . }}</section>\n');
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'card.html'), '<article>x</article>\n');
+  const cands = pageLayoutCandidates(path.join(dir, 'layouts'), path.join(dir, 'layouts', 'index.html')).map(f => path.relative(dir, f));
+  assert.deepStrictEqual(cands, [
+    'layouts/index.html',
+    'layouts/partials/hero.html',
+    'layouts/partials/card.html',
+    'layouts/_default/baseof.html'
+  ], 'orden de uso, trans organisiertivo, baseof al final, ../fuera.html fuera (anti-traversal)');
+  assert.deepStrictEqual(partialsReferencedIn('{{ partial "a.html" . }}{{ partialCached "b" . }}{{ template "c" . }}'), ['a.html', 'b', 'c']);
+});
+
+test('issue #1: /locate con match sólo fuera de la página → 200 con fallbackGlobal=true (lectura no bloquea)', async () => {
+  const dir = makeProject();
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'suelto.html'), '<aside class="x">suelto</aside>\n');
+  const { server, base } = await startBridge(dir);
+  const loc = await post(base, '/locate', { filePath: 'layouts/index.html', selector: 'aside', index: 0 });
+  assert.strictEqual(loc.status, 200);
+  assert.strictEqual(loc.body.fallbackGlobal, true);
+  assert.strictEqual(loc.body.file, 'partials/suelto.html');
+  // pero /delete (escritura) sobre ese mismo selector → 409 needsDv
+  const del = await post(base, '/delete', { filePath: 'layouts/index.html', selector: 'aside', index: 0 });
+  assert.strictEqual(del.status, 409);
+  assert.strictEqual(del.body.needsDv, true);
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 

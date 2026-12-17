@@ -141,6 +141,71 @@ function listLayoutFiles(layoutsDir) {
   return out.sort();
 }
 
+/** Nombres de partials referenciados: {{ partial "x" … }}, {{ partialCached "x" … }}, {{ template "x" … }} */
+function partialsReferencedIn(html) {
+  const names = [];
+  const re = /\{\{-?\s*(?:partial|partialCached|template)\s+"([^"]+)"/g;
+  let m;
+  while ((m = re.exec(String(html))) !== null) names.push(m[1]);
+  return names;
+}
+
+/**
+ * v0.13.9 (issue #1): archivos de la PÁGINA pedida, en orden de uso — el layout mismo,
+ * sus partials ({{ partial "…" }}, transitivo con límite de profundidad y guard de
+ * ciclos) y baseof.html. Con home compuesta por partials (index.html sólo con
+ * {{ partial … }}), un selector posicional sin data-dv debe caer en uno de aquí
+ * ANTES que en cualquier otro archivo de layouts/** (antes caía en el partial
+ * alfabéticamente anterior y /save escribía en el archivo equivocado).
+ */
+function pageLayoutCandidates(layoutsDir, absPath) {
+  const seen = new Set();
+  const out = [];
+  const addFile = (f) => {
+    if (!f || seen.has(f) || !fs.existsSync(f)) return;
+    seen.add(f);
+    out.push(f);
+  };
+  addFile(absPath);
+  const queue = [absPath];
+  for (let depth = 0; queue.length && depth < 5; depth++) {
+    const f = queue.shift();
+    let html;
+    try { html = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    for (const name of partialsReferencedIn(html)) {
+      let rel = name.endsWith('.html') ? name : name + '.html';
+      const p = path.resolve(layoutsDir, 'partials', rel);
+      if (path.relative(layoutsDir, p).startsWith('..')) continue; // anti-traversal
+      if (!seen.has(p)) { addFile(p); queue.push(p); }
+    }
+  }
+  addFile(path.join(layoutsDir, '_default', 'baseof.html'));
+  return out;
+}
+
+/**
+ * Siguiente data-dv libre con unicidad GLOBAL en layouts/** (issue #1, propuesta 3):
+ * max del nextDvId (marcador + max dv) de TODOS los archivos. Así el auto-assign de
+ * /save nunca elige un número que ya exista en otro partial (antes la unicidad era
+ * sólo por archivo y el locate por dv quedaba ambiguo entre partials).
+ */
+function nextDvIdGlobal(layoutsDir) {
+  let next = 1;
+  for (const f of listLayoutFiles(layoutsDir)) {
+    let html;
+    try { html = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    const n = parseInt(nextDvId(html), 10);
+    if (Number.isFinite(n) && n > next) next = n;
+  }
+  return String(next);
+}
+
+/** Marca el dv-next del archivo al menos en chosen+1 (para no reutilizar el id global). */
+function withDvNextMarkerAtLeast(html, chosen) {
+  const n = Math.max(parseInt(nextDvId(html), 10), parseInt(chosen, 10) + 1);
+  return withDvNextMarker(html, n);
+}
+
 /** Ruta del CSS de componentes relativa a la raíz del proyecto (para mensajes/respuestas). */
 function cssRelPath(layoutsDir, componentsCss) {
   return path.relative(path.dirname(layoutsDir), componentsCss).split(path.sep).join('/');
@@ -555,8 +620,14 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
   // Los comentarios Hugo {{/* */}} no cuentan como plantillas (el marcador dv-next los usa)
   const countTemplates = (s) => (stripHugoComments(s).match(/\{\{/g) || []).length;
 
-  // 1) archivo pedido primero, luego el resto de layouts/ (partials incluidos)
-  const candidates = [absPath, ...listLayoutFiles(layoutsDir).filter(f => f !== absPath)];
+  // 1) v0.13.9 (issue #1): sin dv, la ESCRITURA busca sólo en la página (layout pedido +
+  //    sus partials + baseof); si el match sólo existe fuera → 409 needsDv (abajo).
+  //    Con dv se sigue buscando en todo layouts/** (locate por dv, sin fallback a selector).
+  const allFiles = listLayoutFiles(layoutsDir);
+  const pageCandidates = hasDv ? [absPath] : pageLayoutCandidates(layoutsDir, absPath);
+  const candidates = hasDv
+    ? [absPath, ...allFiles.filter(f => f !== absPath)]
+    : pageCandidates;
   let sawTemplate = null; // v0.13.8 (issue #5): match sólo dentro de {{ … }} (assets vía partial)
 
   for (const file of candidates) {
@@ -611,10 +682,10 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
               error: `${DV_ATTR}="${dup}" está duplicado en ${path.relative(layoutsDir, file)}. Corrígelo antes de seguir.`
             });
           }
-          const chosen = nextDvId(html);
+          const chosen = nextDvIdGlobal(layoutsDir); // v0.13.9 (issue #1): unicidad global en layouts/**
           output = spliceDvAttrRoot(output, cleanSelector, chosen);
           if (output === null) continue;
-          output = withDvNextMarker(output, nextDvId(output));
+          output = withDvNextMarkerAtLeast(output, chosen);
           usedDv = chosen;
           assignedDv = chosen;
         }
@@ -646,10 +717,10 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
               error: `${DV_ATTR}="${dup}" está duplicado en ${path.relative(layoutsDir, file)}. Corrígelo antes de seguir.`
             });
           }
-          const chosen = nextDvId(html);
+          const chosen = nextDvIdGlobal(layoutsDir); // v0.13.9 (issue #1): unicidad global en layouts/**
           output = spliceDvAndClassAttr(html, found.node, chosen, classAttr);
           if (output === null) continue;
-          output = withDvNextMarker(output, nextDvId(output));
+          output = withDvNextMarkerAtLeast(output, chosen);
           usedDv = chosen;
           assignedDv = chosen;
         } else {
@@ -754,6 +825,38 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
     });
   }
 
+  if (!hasDv) {
+    // v0.13.9 (issue #1): escritura sin dv fuera de la página → 409 needsDv (o fromTemplate
+    // si el match global también cae en {{ … }}), NUNCA escribir en otro archivo
+    let sawTemplateGlobal = null;
+    for (const file of allFiles) {
+      if (pageCandidates.includes(file)) continue;
+      let html;
+      try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
+      const found = locateInHtml(html, cleanSelector, idx);
+      if (!found) continue;
+      if (found.rejected) {
+        if (!sawTemplateGlobal) sawTemplateGlobal = { file, usedSelector: found.usedSelector };
+        continue;
+      }
+      const rel = path.relative(layoutsDir, file).split(path.sep).join('/');
+      return sendJson(res, 409, {
+        ok: false,
+        needsDv: true,
+        error: `El selector "${cleanSelector}"[${idx}] sólo existe en ${rel}, que no es ${filePath} ni uno de sus partials. Etiqueta el elemento con data-dv="N" en ${rel} y reintenta: sin data-dv el puente no escribe fuera de la página (podría pisar otro archivo). Archivo no modificado.`
+      });
+    }
+    if (sawTemplateGlobal) {
+      const rel = path.relative(layoutsDir, sawTemplateGlobal.file).split(path.sep).join('/');
+      return sendJson(res, 409, {
+        ok: false,
+        fromTemplate: true,
+        error: `El elemento "${sawTemplateGlobal.usedSelector}" sólo existe dentro de una plantilla {{ … }} en ${rel}: no está escrito literalmente en ningún layout. Archivo no modificado.`,
+        hint: FROM_TEMPLATE_HINT
+      });
+    }
+  }
+
   if (hasDv) {
     return sendJson(res, 404, {
       ok: false,
@@ -801,7 +904,7 @@ function handleComponents(req, res, layoutsDir, componentsCss) {
 /* Localización compartida (archivo pedido primero, luego layouts/**)  */
 /* ------------------------------------------------------------------ */
 
-function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
+function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite) {
   const absPath = resolveLayoutFile(filePath, layoutsDir);
   if (!absPath || !fs.existsSync(absPath)) {
     return { error: `Archivo de layout no encontrado: ${filePath}`, status: 404 };
@@ -817,7 +920,13 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
     return { error: 'Indica selector o dv', status: 400 };
   }
   const idx = Number.isInteger(index) ? index : 0;
-  const candidates = [absPath, ...listLayoutFiles(layoutsDir).filter(f => f !== absPath)];
+  // v0.13.9 (issue #1): candidatos = página primero (layout + sus partials + baseof);
+  // en escrituras SIN dv, ONLY ahí — si el match sólo existe fuera de la página → 409 needsDv
+  const pageCandidates = pageLayoutCandidates(layoutsDir, absPath);
+  const allFiles = listLayoutFiles(layoutsDir);
+  const candidates = (forWrite && !hasDv)
+    ? pageCandidates
+    : [...pageCandidates, ...allFiles.filter(f => !pageCandidates.includes(f))];
   let sawTemplate = null; // v0.13.8 (issue #5): match sólo dentro de {{ … }} (assets vía partial)
   for (const file of candidates) {
     let html;
@@ -857,7 +966,8 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
         usedSelector: loc.usedSelector || null,
         usedDv: loc.usedDv || null,
         cleanSelector,
-        inRange: !!loc.inRange
+        inRange: !!loc.inRange,
+        fallbackGlobal: !pageCandidates.includes(file) // v0.13.9: el match cayó fuera de la página (sólo lecturas)
       };
     }
   }
@@ -873,15 +983,49 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv) {
       hint: FROM_TEMPLATE_HINT
     };
   }
+  if (forWrite && !hasDv) {
+    // v0.13.9 (issue #1): escritura sin dv — si el selector sólo existe FUERA de la
+    // página (otro partial no referenciado), 409 pidiendo data-dv en vez de escribir
+    // en el archivo equivocado. Un match dentro de {{ … }} fuera de la página → fromTemplate.
+    let sawTemplateGlobal = null;
+    for (const file of allFiles) {
+      if (pageCandidates.includes(file)) continue;
+      let html;
+      try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
+      const found = locateInHtml(html, cleanSelector, idx);
+      if (!found) continue;
+      if (found.rejected) { if (!sawTemplateGlobal) sawTemplateGlobal = { file, usedSelector: found.usedSelector }; continue; }
+      const rel = path.relative(layoutsDir, file).split(path.sep).join('/');
+      return {
+        error: `El selector "${cleanSelector}"[${idx}] sólo existe en ${rel}, que no es ${filePath} ni uno de sus partials. Etiqueta el elemento con data-dv="N" en ${rel} y reintenta: sin data-dv el puente no escribe fuera de la página (podría pisar otro archivo). Nada modificado.`,
+        status: 409,
+        needsDv: true,
+        file
+      };
+    }
+    if (sawTemplateGlobal) {
+      const rel = path.relative(layoutsDir, sawTemplateGlobal.file).split(path.sep).join('/');
+      return {
+        error: `El elemento "${sawTemplateGlobal.usedSelector}" sólo existe dentro de una plantilla {{ … }} en ${rel}: no está escrito literalmente en ningún layout. Nada modificado.`,
+        status: 409,
+        fromTemplate: true,
+        file: sawTemplateGlobal.file,
+        hint: FROM_TEMPLATE_HINT
+      };
+    }
+  }
   if (hasDv) {
     return { error: `${DV_ATTR}="${dv}" no encontrado en ningún layout (¿elemento borrado o movido?)`, status: 404 };
   }
   return { error: `No se encontró el elemento: ${selector}[${idx}] en ningún layout`, status: 404 };
 }
 
-/** Campos extra de error cuando el target cayó en una plantilla (issue #5). */
+/** Campos extra de error: fromTemplate (issue #5) y needsDv (issue #1). */
 function targetExtra(target) {
-  return target.fromTemplate ? { fromTemplate: true, hint: target.hint } : {};
+  const extra = {};
+  if (target.fromTemplate) { extra.fromTemplate = true; extra.hint = target.hint; }
+  if (target.needsDv) extra.needsDv = true;
+  return extra;
 }
 
 /** Escribe output en file si la guarda de plantillas lo permite. */
@@ -925,7 +1069,7 @@ async function handleAssignId(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'data-dv inválido (solo [A-Za-z0-9_-], máx. 64 caracteres)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   const relFile = path.relative(layoutsDir, target.file).split(path.sep).join('/');
@@ -942,13 +1086,13 @@ async function handleAssignId(req, res, layoutsDir) {
     if (m) {
       return sendJson(res, 200, { ok: true, dv: m[1], already: true, file: relFile, message: `Ya tenía ${DV_ATTR}="${m[1]}"` });
     }
-    const chosen = hasDv ? String(dv) : nextDvId(target.html);
+    const chosen = hasDv ? String(dv) : nextDvIdGlobal(layoutsDir); // v0.13.9: unicidad global
     if (hasDv && dvValues(target.html).includes(chosen)) {
       return sendJson(res, 409, { ok: false, error: `${DV_ATTR}="${chosen}" ya existe en ${relFile}` });
     }
     let output = spliceDvAttrRoot(target.html, target.rootTag, chosen);
     if (output === null) return sendJson(res, 500, { ok: false, error: 'No se pudo localizar el tag raíz' });
-    output = withDvNextMarker(output, nextDvId(output));
+    output = withDvNextMarkerAtLeast(output, chosen); // v0.13.9: el marcador no retrocede bajo el id global
     const written = writeGuarded(target.file, target.html, output);
     if (!written.ok) return sendJson(res, written.status, { ok: false, error: written.error });
     return sendJson(res, 200, { ok: true, dv: chosen, file: relFile, message: `${DV_ATTR}="${chosen}" asignado a <${target.rootTag}> y guardado en disco` });
@@ -986,14 +1130,14 @@ async function handleAssignId(req, res, layoutsDir) {
       return sendJson(res, 409, { ok: false, error: `${DV_ATTR}="${chosen}" ya existe en ${relFile}` });
     }
   } else {
-    chosen = nextDvId(target.html);
+    chosen = nextDvIdGlobal(layoutsDir); // v0.13.9: unicidad global
   }
 
   let output = spliceDvAttr(target.html, node, chosen);
   if (output === null) {
     return sendJson(res, 500, { ok: false, error: 'No se pudo escribir el atributo en el start tag' });
   }
-  output = withDvNextMarker(output, nextDvId(output));
+  output = withDvNextMarkerAtLeast(output, chosen); // v0.13.9: el marcador no retrocede bajo el id global
   const written = writeGuarded(target.file, target.html, output);
   if (!written.ok) return sendJson(res, written.status, { ok: false, error: written.error });
 
@@ -1028,7 +1172,7 @@ async function handleLocate(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false);
   // v0.13.8 (issue #5): /locate es de sólo lectura — si el match cae dentro de {{ … }}
   // (assets vía partial) se avisa con fromTemplate en vez de devolver el archivo falso
   if (target.fromTemplate) {
@@ -1048,7 +1192,8 @@ async function handleLocate(req, res, layoutsDir) {
     inRange: target.inRange,
     rootTag: !!target.rootTag,
     dv: target.usedDv,
-    selector: target.usedSelector
+    selector: target.usedSelector,
+    fallbackGlobal: !!target.fallbackGlobal // v0.13.9 (issue #1): el match cayó fuera de la página+sus partials
   });
 }
 
@@ -1070,7 +1215,7 @@ async function handleDelete(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -1133,7 +1278,7 @@ async function handleInsertHtml(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'El HTML insertado no puede contener plantillas Hugo {{ }}' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   // El bloque nuevo recibe data-dv automático (raíz del fragmento) para poder
@@ -1151,7 +1296,7 @@ async function handleInsertHtml(req, res, layoutsDir) {
         error: `${DV_ATTR}="${dup}" duplicado en ${path.relative(layoutsDir, target.file)}. Corrígelo antes de insertar.`
       });
     }
-    const res = assignDvToFragment(fragment, nextDvId(target.html));
+    const res = assignDvToFragment(fragment, nextDvIdGlobal(layoutsDir)); // v0.13.9: unicidad global
     fragment = res.html;
     assignedDv.push(...res.assigned);
   }
@@ -1173,7 +1318,9 @@ async function handleInsertHtml(req, res, layoutsDir) {
   }
 
   // El marcador dv-next avanza aunque se borre después el bloque con el id más alto
-  output = withDvNextMarker(output, nextDvId(output));
+  // (v0.13.9: al menos pasado el id global asignado, para no reutilizarlo)
+  const maxAssigned = assignedDv.length ? String(Math.max(...assignedDv.map(Number))) : '0';
+  output = withDvNextMarkerAtLeast(output, maxAssigned);
 
   const written = writeGuarded(target.file, target.html, output);
   if (!written.ok) return sendJson(res, written.status, { ok: false, error: written.error });
@@ -1360,7 +1507,7 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -1419,6 +1566,7 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
     localVars,
     literalVars: ser.literalVars,
     roundTrip,
+    fallbackGlobal: !!target.fallbackGlobal, // v0.13.9 (issue #1)
     html: rootHtml
   });
 }
@@ -1449,7 +1597,7 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector), abbreviation' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -1529,7 +1677,8 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     }
     let newHtml = parts.join('\n');
     // data-dv: heredados por matching con el subárbol viejo + nuevos en las raíces tras `---`
-    const matched = matchDvIntoFragment(newHtml, rootHtml, nextDvId(target.html), { assignNewRoots: !inRange });
+    const firstDvGlobal = nextDvIdGlobal(layoutsDir); // v0.13.9: unicidad global
+    const matched = matchDvIntoFragment(newHtml, rootHtml, firstDvGlobal, { assignNewRoots: !inRange });
     newHtml = matched.html;
     assignedDvs.push(...matched.assigned);
 
@@ -1549,7 +1698,9 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     if (dup2) {
       return sendJson(res, 400, { ok: false, error: `${DV_ATTR}="${dup2}" quedaría duplicado en ${relFile}. Archivo no modificado.` });
     }
-    output = withDvNextMarker(output, nextDvId(output));
+    // v0.13.9: ids globales → el marcador no retrocede bajo ellos
+    const maxAssigned2 = assignedDvs.length ? String(Math.max(...assignedDvs.map(Number))) : '0';
+    output = withDvNextMarkerAtLeast(output, maxAssigned2);
   }
 
   // Autoinsert de variables en el .md (todo en memoria y validado ANTES de escribir nada)
@@ -1790,6 +1941,10 @@ module.exports = {
   templateRanges,
   offsetInRanges,
   FROM_TEMPLATE_HINT,
+  partialsReferencedIn,
+  pageLayoutCandidates,
+  nextDvIdGlobal,
+  withDvNextMarkerAtLeast,
   spliceDvAttr,
   spliceDvAttrRoot,
   spliceDvAndClassAttr,
