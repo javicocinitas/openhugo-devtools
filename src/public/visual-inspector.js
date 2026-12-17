@@ -1014,6 +1014,7 @@
             else if (c.action === 'deleted') parts.push(`componente ${c.name} eliminado del CSS` + (c.usage ? ` — quedan ${c.usage} elemento${c.usage === 1 ? '' : 's'} con la clase pero sin estilo` : ''));
           }
           showToast(parts.length ? 'Guardado en disco · ' + parts.join(' · ') : 'Guardado en disco', 'vi-toast success');
+          if (result.warning) showToast(result.warning, 'warn', 6000); // v0.13.11 (issue #3): p. ej. tailwind sin soporte de @apply en @utility
           if (comps.length) await loadComponents(); // refrescar el mapa (creado/borrado)
           if (result.savedClasses !== undefined) {
             // lo que quedó en el layout, otra vez colapsado para mostrar: nombre(…)

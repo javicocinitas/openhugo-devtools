@@ -157,6 +157,40 @@ function bracesBalanced(css) {
   return depth === 0;
 }
 
+/**
+ * v0.13.11 (issue #3): versión de tailwindcss instalada en el proyecto
+ * (lee <root>/node_modules/tailwindcss/package.json; root = dirname(layoutsDir)).
+ * Devuelve el string de versión o null si no está instalado.
+ */
+function detectTailwindVersion(projectRoot) {
+  try {
+    const pkg = JSON.parse(require('fs').readFileSync(
+      require('path').join(String(projectRoot), 'node_modules', 'tailwindcss', 'package.json'), 'utf8'));
+    return pkg.version || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ¿La versión de Tailwind soporta `@apply` dentro de `@utility`?
+ * Fix upstream tailwindlabs/tailwindcss#14144 landed en 4.0.0-alpha.20 → cualquier
+ * 4.x estable lo soporta (verificado E2E con @tailwindcss/cli 4.3.5: `.tarjeta`
+ * sale en el build estático con --minify). Devuelve true/false, o null si desconocida.
+ */
+function supportsApplyInUtility(version) {
+  if (!version) return null;
+  const m = String(version).match(/^(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?/);
+  if (!m) return null;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  if (major < 4) return false;
+  if (major > 4) return true;
+  if (minor > 0) return true;
+  if (m[4] !== undefined) return Number(m[4]) >= 20; // 4.0.0-alpha.N
+  return true; // 4.0.0 estable
+}
+
 /** Cuántas veces aparece `name` como token entero en atributos class del HTML. */
 function countClassUsageInHtml(html, name) {
   let count = 0;
@@ -177,5 +211,7 @@ module.exports = {
   removeComponent,
   bracesBalanced,
   countClassUsageInHtml,
+  detectTailwindVersion,
+  supportsApplyInUtility,
   DELETE_WORDS
 };

@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.11] - 2026-12-17
+
+### Añadido
+- **Guarda de versión de Tailwind para el modo componente (issue #3).** Verificado E2E con `@tailwindcss/cli` **v4.3.5** (el de osteo): `@utility nombre { @apply …; }` **sí compila en el build estático** (`.caja` aparece en `static/css/tailwind.css` tras `npm run build`); el soporte de `@apply` en `@utility` entró en v4.0.0-alpha.20 (upstream #14144). El puente lee `node_modules/tailwindcss/package.json` del proyecto: `GET /components` devuelve `tailwind: { version, applyInUtility }`, y `POST /save` con operaciones `nombre(…)` incluye `warning` si la versión instalada no soporta `@apply` en `@utility` (< 4.0.0-alpha.20) — el panel lo muestra como toast ámbar de 6 s ("actualiza tailwindcss o define el componente a mano con propiedades directas"). No se cambia la sintaxis generada.
+
+### Tests
+- 4 nuevos en `test/components.test.js` (110 en total, en verde): `supportsApplyInUtility` (4.3.5/4.0.0/4.1.0/5.x → true; 4.0.0-alpha.20 → true; alpha.19 → false; 3.4.17 → false; null → null), `detectTailwindVersion` con `node_modules` falso, `GET /components` con el campo `tailwind`, `/save` con warning en v3 y sin warning en v4, y toast `warn` en el cliente.
+
 ## [0.13.10] - 2026-12-17
 
 ### Corregido

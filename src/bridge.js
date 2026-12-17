@@ -84,8 +84,18 @@ const {
   upsertComponent,
   removeComponent,
   bracesBalanced,
-  countClassUsageInHtml
+  countClassUsageInHtml,
+  detectTailwindVersion,
+  supportsApplyInUtility
 } = require('./components.js');
+
+/** Info de la versión de Tailwind del proyecto (para avisar si @apply en @utility no compila, issue #3). */
+function tailwindInfo(layoutsDir) {
+  const version = detectTailwindVersion(path.dirname(layoutsDir));
+  return { version, applyInUtility: supportsApplyInUtility(version) };
+}
+
+const TAILWIND_WARN = 'ATENCIÓN: tailwind v%s detectado — `@apply` dentro de `@utility` necesita Tailwind v4 (>= 4.0.0-alpha.20). Actualiza tailwindcss o define el componente a mano con propiedades CSS directas; si no, el componente no saldrá en el build de producción (npm run build).';
 
 const HOST = '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -806,6 +816,15 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       return sendJson(res, 500, { ok: false, error: `No se pudo escribir el archivo: ${err.message}` });
     }
 
+    // v0.13.11 (issue #3): si hay operaciones de componente y el Tailwind instalado no
+    // soporta @apply en @utility (< v4), avisar en la respuesta (el build de producción
+    // no generaría la clase)
+    let warning = null;
+    if (realOps.length) {
+      const tw = tailwindInfo(layoutsDir);
+      if (tw.applyInUtility === false) warning = TAILWIND_WARN.replace('%s', tw.version || '?');
+    }
+
     // Info de componentes para el panel: acción efectiva + cuántos elementos usan
     // el nombre DESPUÉS de esta escritura (cuenta con el output nuevo del archivo)
     const componentsInfo = compOps.map(o => {
@@ -831,6 +850,7 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       savedClasses: layoutClasses, // lo que quedó escrito en el atributo class del layout
       components: componentsInfo, // v0.12.0: operaciones de clases componente
       cssFile: cssRelPath(layoutsDir, componentsCss),
+      ...(warning ? { warning } : {}), // v0.13.11 (issue #3)
       message: matchCount > 1
         ? `Clase actualizada (afecta a ${matchCount} elementos de la página)`
         : 'Clase actualizada y guardada en disco'
@@ -920,7 +940,8 @@ function handleComponents(req, res, layoutsDir, componentsCss) {
     ok: true,
     cssFile: cssRelPath(layoutsDir, componentsCss),
     cssExists,
-    components
+    components,
+    tailwind: tailwindInfo(layoutsDir) // v0.13.11 (issue #3): versión instalada y si soporta @apply en @utility
   });
 }
 

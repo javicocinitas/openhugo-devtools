@@ -292,3 +292,67 @@ test('GET /components tras un save refleja el componente creado con su uso', asy
   assert.deepStrictEqual(j.components, [{ name: 'boton', classes: 'px-6 py-2', usage: 3 }]);
   close(server);
 });
+
+/* ------------------------------------------------------------------ */
+/* v0.13.11 (issue #3): guarda de versión de Tailwind (@apply en @utility) */
+/* ------------------------------------------------------------------ */
+
+const { detectTailwindVersion, supportsApplyInUtility } = require('../src/components.js');
+
+test('supportsApplyInUtility: @apply en @utility soportado desde 4.0.0-alpha.20 (fix #14144); cualquier v4 estable sí', () => {
+  assert.strictEqual(supportsApplyInUtility('4.3.5'), true);
+  assert.strictEqual(supportsApplyInUtility('4.0.0'), true);
+  assert.strictEqual(supportsApplyInUtility('4.0.0-alpha.20'), true);
+  assert.strictEqual(supportsApplyInUtility('4.0.0-alpha.19'), false);
+  assert.strictEqual(supportsApplyInUtility('4.1.0'), true);
+  assert.strictEqual(supportsApplyInUtility('5.0.0'), true);
+  assert.strictEqual(supportsApplyInUtility('3.4.17'), false);
+  assert.strictEqual(supportsApplyInUtility(null), null);
+  assert.strictEqual(supportsApplyInUtility('raro'), null);
+});
+
+test('detectTailwindVersion lee node_modules/tailwindcss/package.json del proyecto', () => {
+  const dir = makeProject();
+  assert.strictEqual(detectTailwindVersion(dir), null, 'sin node_modules → null');
+  fs.mkdirSync(path.join(dir, 'node_modules', 'tailwindcss'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'tailwindcss', 'package.json'), JSON.stringify({ version: '4.3.5' }));
+  assert.strictEqual(detectTailwindVersion(dir), '4.3.5');
+});
+
+test('issue #3: GET /components incluye tailwind { version, applyInUtility }; /save avisa si la versión no compila @apply en @utility', async () => {
+  const dir = makeProject();
+  fs.mkdirSync(path.join(dir, 'node_modules', 'tailwindcss'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'tailwindcss', 'package.json'), JSON.stringify({ version: '3.4.17' }));
+  const { server, base } = await startBridge(dir);
+
+  const c = await fetch(base + '/components');
+  const cj = await c.json();
+  assert.deepStrictEqual(cj.tailwind, { version: '3.4.17', applyInUtility: false });
+
+  // /save con componente y tailwind v3 → warning en la respuesta
+  const r = await post(base, '/save', { filePath: 'layouts/index.html', selector: 'h1', index: 0, newClasses: 'text-3xl tarjeta(px-8 py-6)' });
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.warning && r.body.warning.includes('3.4.17'), 'warning con la versión: ' + r.body.warning);
+  // el componente se creó igualmente (en dev con browser build funciona)
+  assert.ok(r.body.components.some(c => c.name === 'tarjeta' && c.action === 'created'));
+  close(server);
+
+  // con tailwind v4 → sin warning
+  fs.writeFileSync(path.join(dir, 'node_modules', 'tailwindcss', 'package.json'), JSON.stringify({ version: '4.3.5' }));
+  const { server: s2, base: b2 } = await startBridge(dir);
+  const r2 = await post(b2, '/save', { filePath: 'layouts/index.html', selector: 'h1', index: 0, newClasses: 'text-3xl tarjeta(px-8 py-6)' });
+  assert.strictEqual(r2.status, 200);
+  assert.strictEqual(r2.body.warning, undefined, 'con v4 no hay warning');
+  const c2 = await (await fetch(b2 + '/components')).json();
+  assert.deepStrictEqual(c2.tailwind, { version: '4.3.5', applyInUtility: true });
+  close(s2);
+});
+
+test('issue #3: el cliente muestra el warning de /save como toast warn', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('result.warning') && text.includes("'warn', 6000"), 'toast warn con el warning de versión');
+  close(server);
+});
