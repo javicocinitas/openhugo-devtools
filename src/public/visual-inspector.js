@@ -507,7 +507,10 @@
     // dentro de nombre(…)); aquí se restaura selectionStart/End (clamp al nuevo largo).
     // caretPos fuerza una posición concreta (Tab, despliegue de componente).
     function setEditorValue(v, caretPos) {
-      const hadFocus = document.activeElement === textarea;
+      // OJO: el editor vive en shadow DOM → document.activeElement es el host;
+      // el foco real se comprueba en getRootNode().activeElement
+      const root = textarea.getRootNode();
+      const hadFocus = (root && root.activeElement === textarea) || document.activeElement === textarea;
       const s = textarea.selectionStart;
       const e = textarea.selectionEnd;
       if (textarea.value !== v) textarea.value = v;

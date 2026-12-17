@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.13] - 2026-12-17
+
+### Corregido
+- **Fix de #4 cazado en E2E (navegador real sobre osteo):** el editor vive en shadow DOM, así que `document.activeElement` es el host y `setEditorValue` no restauraba el caret. Ahora el foco se comprueba con `textarea.getRootNode().activeElement === textarea`. Verificado en Chromium real: clic en `btn(…)` → caret dentro del paréntesis (antes del `)`), teclear `xyz` → `btn(xyz)` con el caret siguiéndolo (antes saltaba al final).
+
+### Tests
+- 110 en verde (1 aserción nueva en `test/class-editor.test.js`: `getRootNode()`/`root.activeElement` en el helper).
+
 ## [0.13.12] - 2026-12-17
 
 ### Corregido

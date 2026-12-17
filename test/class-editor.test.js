@@ -75,6 +75,8 @@ test('GET /visual-inspector.js v0.13.6: el caret se preserva al escribir dentro 
   assert.ok(text.includes('expanded.length - 1'), 'caret dentro del paréntesis al desplegar');
   // Tab y guardar usan el helper con caret explícito/preservado
   assert.ok(text.includes('setEditorValue(value.slice(0, cur.start) + insert + value.slice(end), caret)'), 'Tab usa setEditorValue con caret tras el espacio');
+  // el foco se detecta también dentro del shadow DOM (document.activeElement es el host)
+  assert.ok(text.includes('textarea.getRootNode()') && text.includes('root.activeElement === textarea'), 'setEditorValue detecta el foco en el shadow root (v0.13.13)');
 
   server.closeAllConnections && server.closeAllConnections();
   server.close();
