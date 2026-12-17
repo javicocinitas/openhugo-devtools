@@ -53,3 +53,29 @@ test('GET /visual-inspector.js v0.13: autocompletado con Tab y aviso de typos (s
   server.closeAllConnections && server.closeAllConnections();
   server.close();
 });
+
+test('GET /visual-inspector.js v0.13.6: el caret se preserva al escribir dentro de nombre(…)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+
+  // helper central: toda asignación programática pasa por setEditorValue, que restaura
+  // selectionStart/End (clamp al largo nuevo) — antes el caret saltaba al final
+  assert.ok(text.includes('function setEditorValue(v, caretPos)'), 'helper setEditorValue');
+  const body = text.slice(text.indexOf('function setEditorValue'));
+  assert.ok(body.includes('textarea.selectionStart') && body.includes('setSelectionRange'), 'setEditorValue preserva la selección');
+  // única asignación directa de valor: dentro del propio helper
+  const writes = text.match(/textarea\.value\s*=(?!=)/g) || [];
+  assert.strictEqual(writes.length, 1, 'sólo setEditorValue escribe textarea.value');
+  // el handler input re-afirma la selección tras los handlers internos
+  assert.ok(/addEventListener\('input'[\s\S]*?setSelectionRange\(Math\.min\(s/.test(text), 'el input restaura el caret tras escribir');
+  // despliegue de nombre(…) sólo estrictamente dentro del token y caret dentro del paréntesis
+  assert.ok(text.includes('pos > m.index && pos < m.index + m[0].length'), 'clic estrictamente dentro del token');
+  assert.ok(text.includes('expanded.length - 1'), 'caret dentro del paréntesis al desplegar');
+  // Tab y guardar usan el helper con caret explícito/preservado
+  assert.ok(text.includes('setEditorValue(value.slice(0, cur.start) + insert + value.slice(end), caret)'), 'Tab usa setEditorValue con caret tras el espacio');
+
+  server.closeAllConnections && server.closeAllConnections();
+  server.close();
+});

@@ -500,6 +500,23 @@
     const emmetClassesChk = $('#vi-emmet-classes');
     const emmetClassesLabel = $('#vi-emmet-classes-label');
     const btnOpenMd = $('#vi-open-md');
+
+    // v0.13.6: escribe el valor del editor SIN perder el caret. Cualquier asignación
+    // programática de textarea.value manda el caret al final (eso rompía la escritura
+    // dentro de nombre(…)); aquí se restaura selectionStart/End (clamp al nuevo largo).
+    // caretPos fuerza una posición concreta (Tab, despliegue de componente).
+    function setEditorValue(v, caretPos) {
+      const hadFocus = document.activeElement === textarea;
+      const s = textarea.selectionStart;
+      const e = textarea.selectionEnd;
+      if (textarea.value !== v) textarea.value = v;
+      if (hadFocus) {
+        const c1 = caretPos != null ? caretPos : (s == null ? v.length : s);
+        const c2 = caretPos != null ? caretPos : (e == null ? v.length : e);
+        try { textarea.setSelectionRange(Math.min(c1, v.length), Math.min(c2, v.length)); } catch { /* sin foco */ }
+      }
+    }
+
     // v0.13.0: hooks para re-pintar tras refrescar el set de clases conocidas
     panelIsOpen = () => panelEl.style.display === 'flex';
     onKnownRefreshed = () => { syncHighlight(); updateTypoHint(); };
@@ -708,11 +725,10 @@
       // al reemplazar, tragamos los espacios que queden detrás para no acumularlos al ciclar
       let end = cur.end;
       while (end < value.length && /\s/.test(value[end])) end++;
-      textarea.value = value.slice(0, cur.start) + insert + value.slice(end);
       // v0.13.2: caret DESPUÉS del espacio → seguir escribiendo empieza un token nuevo
       // (antes quedaba dentro de la clase completada y las letras la corrompían)
       const caret = cur.start + insert.length;
-      textarea.setSelectionRange(caret, caret);
+      setEditorValue(value.slice(0, cur.start) + insert + value.slice(end), caret); // v0.13.6: sin perder el caret
       applyLivePreview();
       syncHighlight();
       updateCompHint();
@@ -721,10 +737,12 @@
     }
 
     // Clic DENTRO de un componente colapsado nombre(…) → se despliega
-    // con sus clases internas dentro del paréntesis, caret al final.
-    // v0.13.2: sólo si el clic cae estrictamente dentro del token (no justo después,
-    // que es donde se clica para escribir otra clase) y sólo con clic: las flechas
-    // nunca mutan el texto (antes el caret "se enganchaba" al moverse).
+    // con sus clases internas dentro del paréntesis, caret DENTRO del paréntesis
+    // (justo antes del ")"), para seguir escribiendo ahí mismo.
+    // v0.13.2: sólo si el clic cae estrictamente dentro del token (no en los bordes:
+    // justo antes o después es donde se clica para escribir otra clase) y sólo con
+    // clic: las flechas nunca mutan el texto (antes el caret "se enganchaba").
+    // v0.13.6: el despliegue pasa por setEditorValue → el caret no salta al final.
     function expandComponentAtCaret() {
       if (!currentTarget) return;
       const pos = textarea.selectionStart;
@@ -733,13 +751,12 @@
       const re = /([A-Za-z][A-Za-z0-9_-]*)\(\s*(?:…|\.\.\.)\s*\)/g;
       let m;
       while ((m = re.exec(val)) !== null) {
-        if (pos >= m.index && pos < m.index + m[0].length) {
+        if (pos > m.index && pos < m.index + m[0].length) {
           const name = m[1];
           if (componentsMap[name] === undefined) return;
           const expanded = name + '(' + componentsMap[name] + ')';
-          textarea.value = val.slice(0, m.index) + expanded + val.slice(m.index + m[0].length);
-          const caret = m.index + expanded.length;
-          textarea.setSelectionRange(caret, caret);
+          const caret = m.index + expanded.length - 1; // dentro del paréntesis, antes de ")"
+          setEditorValue(val.slice(0, m.index) + expanded + val.slice(m.index + m[0].length), caret);
           syncHighlight();
           applyLivePreview();
           updateCompHint();
@@ -777,7 +794,7 @@
       currentInRange = false;
       inrangeEl.style.display = 'none';
       infoMenu.classList.remove('open');
-      textarea.value = '';
+      setEditorValue('');
       clearEmmetPreview();
       document.documentElement.style.pointerEvents = 'auto';
       undockButton();
@@ -844,7 +861,7 @@
         .catch(() => { /* el puente puede no estar; el resto del panel sigue funcionando */ });
       loadStructure(emmetClassesChk.checked); // pestaña Estructura: emmet de la sección del elemento
       infoMdEl.textContent = guessContentFile();
-      textarea.value = displayClasses(originalClasses); // componentes conocidos → nombre(…)
+      setEditorValue(displayClasses(originalClasses)); // componentes conocidos → nombre(…) (v0.13.6: setEditorValue)
       originalClasses = textarea.value;
       const shownAtOpen = textarea.value;
       refreshKnownClasses();
@@ -852,10 +869,11 @@
       updateCompHint();
       updateTypoHint();
       // Si el mapa de componentes llega después (primera carga), re-pintar colapsado
-      // sin pisar lo que el usuario haya escrito mientras tanto
+      // sin pisar lo que el usuario haya escrito mientras tanto (v0.13.6: sin mover el
+      // caret: setEditorValue preserva la selección si el foco ya está en el editor)
       loadComponents().then(() => {
         if (currentTarget === el && textarea.value === shownAtOpen) {
-          textarea.value = displayClasses(el.getAttribute('class') || '');
+          setEditorValue(displayClasses(el.getAttribute('class') || ''));
           originalClasses = textarea.value;
           syncHighlight();
           updateCompHint();
@@ -905,8 +923,12 @@
     // endpoint manual en el puente.)
 
     // Todo handler del editor a prueba de errores (v0.13.2): un fallo interno nunca
-    // rompe la escritura ni el caret del textarea.
+    // rompe la escritura ni el caret del textarea. v0.13.6: se captura la selección
+    // antes y se re-afirma después, por si cualquier handler interno tocara el valor
+    // (con el foco dentro de nombre(…) el caret se descontrolaba al escribir).
     textarea.addEventListener('input', () => {
+      const s = textarea.selectionStart;
+      const e = textarea.selectionEnd;
       try {
         applyLivePreview();
         syncHighlight();
@@ -914,6 +936,9 @@
         updateTypoHint();
         scheduleKnownRefresh(); // la preview puede haber generado clases nuevas en el build vivo
       } catch (err) { console.error('[visual-inspector] input:', err); }
+      if (document.activeElement === textarea && s != null) {
+        try { textarea.setSelectionRange(Math.min(s, textarea.value.length), Math.min(e == null ? s : e, textarea.value.length)); } catch { /* sin foco */ }
+      }
     });
 
     // v0.13.0 — Tab completa el token del caret con clases conocidas (cicla con Tab repetido)
@@ -934,7 +959,7 @@
     });
 
     btnUndo.addEventListener('click', () => {
-      textarea.value = originalClasses;
+      setEditorValue(originalClasses); // v0.13.6: conserva el caret
       applyLivePreview();
       syncHighlight();
       updateCompHint();
@@ -984,7 +1009,7 @@
           if (comps.length) await loadComponents(); // refrescar el mapa (creado/borrado)
           if (result.savedClasses !== undefined) {
             // lo que quedó en el layout, otra vez colapsado para mostrar: nombre(…)
-            textarea.value = displayClasses(result.savedClasses);
+            setEditorValue(displayClasses(result.savedClasses)); // v0.13.6: conserva el caret
             originalClasses = textarea.value;
           } else {
             originalClasses = newClasses;

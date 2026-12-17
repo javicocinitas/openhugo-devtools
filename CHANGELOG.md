@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.6] - 2026-12-17
+
+### Corregido
+- **Caret estable al escribir dentro de `nombre(…)` en el editor de clases (issue #4).** Toda asignación programática del textarea pasaba a un helper `setEditorValue(v, caretPos)` que restaura `selectionStart/End` (clamp al largo nuevo): antes, cualquier reescritura interna mandaba el caret al final y al seguir escribiendo dentro de un componente desplegado el cursor "se descontrolaba". El handler `input` re-afirma además la selección tras los handlers internos, el despliegue con clic de `nombre(…)` exige el clic estrictamente dentro del token (`pos > m.index`) y coloca el caret **dentro del paréntesis** (antes del `)`), no al final del token. Tab, Deshacer, guardar y el re-colapsado tardío de `loadComponents()` usan el helper.
+
+### Tests
+- 1 nuevo en `test/class-editor.test.js` (87 en total, en verde): el JS servido tiene `setEditorValue` con preservación de selección, una única asignación directa de `textarea.value` (dentro del helper), el input restaura el caret, el despliegue usa `pos > m.index` y caret `expanded.length - 1`.
+
 ## [0.13.5] - 2026-12-16
 
 ### Cambiado
