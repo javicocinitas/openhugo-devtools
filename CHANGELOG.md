@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.12] - 2026-12-17
+
+### Corregido
+- **Fix de #5 cazado en E2E (osteo):** los comentarios Hugo que llevan `{{ … }}` dentro (la cabecera de `partials/icono.html` incluye un `{{ partial … }}` en el comentario) rompían el cálculo de `templateRanges`, así que el `<svg>` del comentario seguía sin rechazarse. Ahora los comentarios Hugo se detectan primero (admitiendo espacios antes de `-}}`) y absorben cualquier `{{ … }}` interno. Además `stripHugoComments` (puente y `structure.js`) admite esos espacios, así que esos comentarios tampoco disparan el guard `count({{`.
+
+### Tests
+- 110 en verde (incluye el caso: comentario con `{{ }}` dentro → el `<svg>` del comentario queda cubierto y un elemento real fuera no).
+
 ## [0.13.11] - 2026-12-17
 
 ### Añadido
