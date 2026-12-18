@@ -2,6 +2,33 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.14.0] - 2026-12-18 — Pestaña Estructura en HTML plano (antes en rama `estructura-html`, ver PLAN-ESTRUCTURA.md)
+
+### Cambiado
+- **Pestaña Estructura en HTML plano (rama estructura-html).** `/structure` con `format:"html"`
+  sirve la sección como HTML indentado construido con un **mini-parser propio sobre el texto
+  crudo** (no el AST de parse5: hace foster-parenting dentro de `<table>` y los offsets de los
+  text nodes quedan desfasados). Sin `data-dv` ni `class` en el texto (toggle "clases" las muestra;
+  las class con `{{ … }}` siempre se conservan); los `{{ … }}` van como texto plano byte-idéntico.
+- **Emmet sólo inline para bloques nuevos:** una línea suelta que no empieza con `<` y no
+  contiene `{{` es abreviatura emmet; en el panel **Tab la expande in situ** vía `/emmet`; al
+  aplicar, `/structure-apply` con `html` expande las líneas emmet que queden (con `=var` → clave
+  en el `.md`) y hace splice del rango. El modo emmet de edición queda como fallback interno.
+- **Apply sin tocar = byte-idéntico:** si el resultado es semánticamente idéntico a la sección
+  original, se conserva el original (no se reescribe re-indentado).
+- **Matching `data-dv`/`class` por splice** (`matchDvSplice`): si el startTag no se tocó se
+  restaura el original byte-idéntico; si se tocó, los atributos se insertan tras el tag name.
+  Raíces nuevas → `data-dv` global nuevo + marcador.
+- Panel ancho (560 px) en la pestaña Estructura (360 en Estilo). Texto literal dentro de
+  `{{ range }}` se sirve y se guarda tal cual (nunca migra a `.Params`; issue #7 no se repite).
+
+### Tests
+- 14 nuevos en `test/structure-html.test.js` (128 en total, en verde): serializador, emmet
+  inline, matching, E2E del puente y **harness sobre las 9 secciones reales de osteo**
+  (round-trip semánticamente idéntico 9/9). E2E manual con curl sobre osteo: apply sin tocar →
+  `git diff` vacío y :1313 200; quitar el `<span>·</span>` dentro del range de equipo → `.md`
+  intacto y 200; línea `sec` inline → `<section data-dv="126" …>` con marcador avanzado.
+
 ## [0.13.15] - 2026-12-18
 
 ### Corregido
