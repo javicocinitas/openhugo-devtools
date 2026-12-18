@@ -1810,6 +1810,14 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     newHtml = matched.html;
     assignedDvs.push(...matched.assigned);
 
+    // v0.14.0 (modo html): si el resultado es semánticamente idéntico a la sección
+    // original (apply sin tocar, sólo re-formateado), se conserva el original
+    // byte-idéntico en vez de escribir el texto re-indentado.
+    if (useHtml) {
+      const normWs = (s) => String(s).replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
+      if (normWs(newHtml) === normWs(rootHtml)) newHtml = rootHtml;
+    }
+
     output = target.html.slice(0, loc.startOffset) + newHtml + target.html.slice(loc.endOffset);
 
     // v0.13.14 (issue #7): aviso temprano si el resultado deja una expr con `.`
