@@ -1,6 +1,7 @@
-# PLAN — Pestaña Estructura en HTML plano (rama `estructura-html`, v0.14.0)
+# PLAN — Pestaña Estructura en HTML plano
 
-Estado: rama `estructura-html` sobre v0.13.15 (volver: `git checkout master`). Objetivo decidido
+Estado: **v0.14.0 taggeado y pusheado** (la rama `estructura-html` ya está mergeada en master).
+Siguiente: v0.15 (IA medium en el panel como proponente, SVGs de assets/). Objetivo decidido
 con el usuario (sesión de plan 2026-12-18): **la pestaña Estructura pasa a HTML plano editable**;
 el emmet enriquecido se queda **solo para insertar bloques nuevos** (línea emmet inline, Tab la
 expande in situ). Borrador original de esta sesión: `/Users/javi/.opencode/plan/PLAN-ESTRUCTURA.md`.

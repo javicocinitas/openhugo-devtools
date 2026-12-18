@@ -2,7 +2,7 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
-## [Unreleased] — rama `estructura-html` (v0.14.0 en curso, ver PLAN-ESTRUCTURA.md)
+## [0.14.0] - 2026-12-18 — Pestaña Estructura en HTML plano (antes en rama `estructura-html`, ver PLAN-ESTRUCTURA.md)
 
 ### Cambiado
 - **Pestaña Estructura en HTML plano (rama estructura-html).** `/structure` con `format:"html"`
