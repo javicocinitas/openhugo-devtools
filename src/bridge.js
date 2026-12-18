@@ -81,6 +81,11 @@ const {
   insertVarsIntoMarkdown
 } = require('./structure.js');
 const {
+  serializeRootHtml,
+  expandInlineEmmet,
+  matchDvSplice
+} = require('./structure-html.js');
+const {
   parseComponentTokens,
   findUtilityBlocks,
   listComponents,
@@ -1629,6 +1634,15 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
   const localVars = [...new Set([...target.html.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)].map(m => m[1]))];
   const ser = serializeRoot(root, aliases, { showClasses, rangeCheck, localVars });
 
+  // v0.14.0 (rama estructura-html): format "html" sirve también la sección como HTML
+  // plano indentado (sin data-dv ni class salvo classes=true; los {{ … }} van como texto).
+  // El emmet queda como fallback (viewFormat "emmet").
+  const viewFormat = body.format === 'html' ? 'html' : 'emmet';
+  let htmlView = null;
+  if (viewFormat === 'html') {
+    htmlView = serializeRootHtml({ start: loc.startOffset, end: loc.endOffset }, target.html, { showClasses }).html;
+  }
+
   // v0.13.7 (issue #6): validar el round-trip — la abreviatura servida debe re-expandirse
   // sola (preprocess + emmet por segmentos `---`). Si falla, se loguea el error y se avisa
   // en la respuesta (roundTrip.ok=false) para no servir una vista que el apply rompería.
@@ -1658,6 +1672,8 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
     localVars,
     literalVars: ser.literalVars,
     roundTrip,
+    viewFormat,
+    htmlView,
     fallbackGlobal: !!target.fallbackGlobal, // v0.13.9 (issue #1)
     html: rootHtml
   });
@@ -1684,9 +1700,10 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
   }
 
   const { filePath, selector, index, dv, rootDv, abbreviation, contentFile } = body;
+  const useHtml = typeof body.html === 'string'; // v0.14.0 (rama estructura-html): vista HTML plano
   const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
-  if (!filePath || (!hasDv && typeof selector !== 'string') || typeof abbreviation !== 'string') {
-    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector), abbreviation' });
+  if (!filePath || (!hasDv && typeof selector !== 'string') || (!useHtml && typeof abbreviation !== 'string')) {
+    return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector) y (html o abbreviation)' });
   }
 
   const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
@@ -1726,7 +1743,8 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
   const inRange = isInRange(target.html, loc.startOffset);
   const aliases = { ...DEFAULT_VAR_ALIASES, ...(emmetVars || {}) };
 
-  const segments = splitSections(abbreviation);
+  // v0.14.0: con html (vista HTML plano) no hay `---`; texto vacío = borrar la sección
+  const segments = useHtml ? (body.html.trim() ? [body.html] : []) : splitSections(abbreviation || '');
   let output;
   const assignedDvs = [];
   const allVars = [];
@@ -1747,31 +1765,46 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     // variables locales del layout ({{ $hero := … }}): quitan el $ en la vista
     // y se lo devuelven al expandir
     const localVars = [...new Set([...target.html.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)].map(m => m[1]))];
-    for (let si = 0; si < segments.length; si++) {
-      const seg = segments[si];
-      const segTag = segments.length > 1 ? ` (sección ${si + 1} de ${segments.length})` : '';
-      let pre;
+    if (useHtml) {
+      // v0.14.0: vista HTML plano — las líneas sueltas que no son HTML ni {{ … }} son
+      // abreviaturas emmet (bloques nuevos) y se expanden aquí (=var → clave en el .md).
+      let expanded;
       try {
-        pre = preprocessAbbreviation(seg, localVars);
+        expanded = expandInlineEmmet(body.html, localVars, aliases, emmetSnippets);
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: String(err.message) + segTag });
+        return sendJson(res, 400, { ok: false, error: String(err.message) });
       }
-      let h;
-      try {
-        h = expandEmmet(pre.abbr, emmetSnippets);
-      } catch (err) {
-        // v0.13.7 (issue #6): el error dice QUÉ sección rompe, no un genérico
-        return sendJson(res, 400, { ok: false, error: 'Abreviatura Emmet inválida' + segTag + ': ' + String(err.message).split('\n')[0] });
+      parts.push(expanded.html);
+      allVars.push(...expanded.vars);
+    } else {
+      for (let si = 0; si < segments.length; si++) {
+        const seg = segments[si];
+        const segTag = segments.length > 1 ? ` (sección ${si + 1} de ${segments.length})` : '';
+        let pre;
+        try {
+          pre = preprocessAbbreviation(seg, localVars);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: String(err.message) + segTag });
+        }
+        let h;
+        try {
+          h = expandEmmet(pre.abbr, emmetSnippets);
+        } catch (err) {
+          // v0.13.7 (issue #6): el error dice QUÉ sección rompe, no un genérico
+          return sendJson(res, 400, { ok: false, error: 'Abreviatura Emmet inválida' + segTag + ': ' + String(err.message).split('\n')[0] });
+        }
+        h = postprocessHtml(h, aliases, pre.tpls, localVars);
+        if (!/href/i.test(pre.abbr)) h = h.replace(/<a\b([^>]*?)\shref=""(?=[^>]*>)/g, '<a$1');
+        parts.push(h);
+        allVars.push(...pre.vars);
       }
-      h = postprocessHtml(h, aliases, pre.tpls, localVars);
-      if (!/href/i.test(pre.abbr)) h = h.replace(/<a\b([^>]*?)\shref=""(?=[^>]*>)/g, '<a$1');
-      parts.push(h);
-      allVars.push(...pre.vars);
     }
     let newHtml = parts.join('\n');
-    // data-dv: heredados por matching con el subárbol viejo + nuevos en las raíces tras `---`
+    // data-dv: heredados por matching con el subárbol viejo + nuevos en las raíces nuevas
     const firstDvGlobal = nextDvIdGlobal(layoutsDir); // v0.13.9: unicidad global
-    const matched = matchDvIntoFragment(newHtml, rootHtml, firstDvGlobal, { assignNewRoots: !inRange });
+    const matched = useHtml
+      ? matchDvSplice(newHtml, rootHtml, firstDvGlobal, { assignNewRoots: !inRange, showClasses: body.classes === true })
+      : matchDvIntoFragment(newHtml, rootHtml, firstDvGlobal, { assignNewRoots: !inRange });
     newHtml = matched.html;
     assignedDvs.push(...matched.assigned);
 
