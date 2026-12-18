@@ -322,6 +322,9 @@
         z-index: 2147483647; display: none; flex-direction: column; overflow: hidden;
         animation: vi-fadeIn 0.18s ease-out;
       }
+      /* v0.14.0 (rama estructura-html): en la pestaña Estructura el panel se ensancha
+         (el HTML plano necesita más ancho que las clases sueltas) */
+      #${PANEL_ID}.vi-wide { width: min(560px, calc(100vw - 32px)); }
       /* <900px: el panel se ancla abajo a la derecha (mismo margen 24px que a la derecha)
          y baja a 400px de alto, para dejar más web visible alrededor */
       @media (max-width: 899px) {
@@ -467,13 +470,13 @@
         <div class="vi-tab-page" data-tab="estructura">
         <div class="vi-block">
           <div class="vi-code-wrap">
-            <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="8000" spellcheck="false" placeholder="selecciona un elemento de la página…&#10;&#10;section>&#10;  h2=titulo&#10;  +p=subtitulo&#10;---&#10;section.nueva>&#10;  h2=otro_titulo"></textarea>
+            <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="65536" spellcheck="false" placeholder="selecciona un elemento de la página…&#10;&#10;&lt;section&gt;&#10;  &lt;h2&gt;{{ .Params.titulo }}&lt;/h2&gt;&#10;  &lt;p&gt;texto&lt;/p&gt;&#10;&lt;/section&gt;&#10;&#10;(línea suelta tipo  sec  = emmet: Tab la expande)"></textarea>
           </div>
           <pre class="vi-preview" id="vi-emmet-html" style="display:none"></pre>
           <div class="vi-actions">
             <button class="vi-btn" id="vi-emmet-preview">Previsualizar</button>
             <button class="vi-btn success" id="vi-emmet-apply" title="Aplicar (⌘S / Ctrl+S)">Aplicar</button>
-            <label class="vi-classes-toggle" id="vi-emmet-classes-label" title="mostrar las clases en el emmet"><input type="checkbox" id="vi-emmet-classes"> clases</label>
+            <label class="vi-classes-toggle" id="vi-emmet-classes-label" title="mostrar las clases en el HTML"><input type="checkbox" id="vi-emmet-classes"> clases</label>
           </div>
         </div>
         </div>
@@ -808,6 +811,8 @@
     function showTab(name) {
       shadow.querySelectorAll('.vi-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
       shadow.querySelectorAll('.vi-tab-page').forEach(p => p.classList.toggle('show', p.dataset.tab === name));
+      // v0.14.0: panel ancho en Estructura (HTML plano), normal en Estilo
+      panelEl.classList.toggle('vi-wide', name === 'estructura');
     }
 
     function hidePanel() {
@@ -1089,26 +1094,27 @@
             dv: currentDv || undefined,
             selector: currentSelector,
             index: currentIndex,
-            classes: !!showClasses
+            classes: !!showClasses,
+            format: 'html' // v0.14.0 (rama estructura-html): vista HTML plano; emmet sólo inline (líneas sueltas)
           })
         });
         const j = await r.json();
         if (!currentTarget) return;
         if (r.ok && j.ok) {
-          emmetInput.value = j.abbreviation;
-          structLoadedText = j.abbreviation;
+          emmetInput.value = j.htmlView != null ? j.htmlView : j.abbreviation;
+          structLoadedText = emmetInput.value;
           emmetDirty = false;
           structRootDv = j.rootDv ? String(j.rootDv) : '';
           structLocalVars = Array.isArray(j.localVars) ? j.localVars : [];
           structLiteralVars = (j.literalVars && typeof j.literalVars === 'object') ? j.literalVars : {};
           emmetClassesChk.checked = !!j.classes;
           emmetClassesLabel.title = j.classCount
-            ? 'mostrar las ' + j.classCount + ' clases de la sección en el emmet'
-            : 'mostrar las clases en el emmet';
+            ? 'mostrar las ' + j.classCount + ' clases de la sección en el HTML'
+            : 'mostrar las clases en el HTML';
           if (j.inRange) showToast('dentro de {{ range }}: el cambio afecta a toda la plantilla compartida');
           if (j.hasHtmlComments) showToast('Aviso: la sección contiene comentarios HTML <!-- -->');
-          // v0.13.7 (issue #6): el puente valida que la vista servida re-expanda sola (round-trip)
-          if (j.roundTrip && j.roundTrip.ok === false) showToast('Aviso round-trip: ' + j.roundTrip.error + ' — esa parte habrá que editarla a mano');
+          // v0.13.7 (issue #6): en vista emmet el puente valida el round-trip
+          if (j.viewFormat !== 'html' && j.roundTrip && j.roundTrip.ok === false) showToast('Aviso round-trip: ' + j.roundTrip.error + ' — esa parte habrá que editarla a mano');
         } else {
           emmetInput.value = '';
           structLoadedText = '';
@@ -1121,43 +1127,72 @@
       }
     }
 
-    function splitEmmetSegments(text) {
-      const segs = [[]];
-      for (const ln of String(text).split(/\r?\n/)) {
-        if (ln.trim() === '---') segs.push([]);
-        else segs[segs.length - 1].push(ln);
-      }
-      return segs.map(a => a.join('\n').trim()).filter(s => s.length > 0);
+    // v0.14.0: línea emmet inline = no vacía, no empieza con '<' (tag/comentario HTML), no contiene '{{'
+    function isEmmetLine(line) {
+      const t = String(line).trim();
+      return !!t && !t.startsWith('<') && !t.includes('{{');
     }
 
-    // Expande cada segmento (--- aparte) vía POST /emmet y devuelve el HTML unido
-    async function expandSegments() {
-      const segs = splitEmmetSegments(emmetInput.value);
-      if (!segs.length) { showToast('Estructura vacía: al aplicar se borraría la sección'); return null; }
-      const htmlParts = [];
-      for (const seg of segs) {
+    // Expande las líneas emmet del HTML plano vía POST /emmet (el resto va tal cual).
+    // Devuelve el HTML listo para previsualizar, o null si hubo error / está vacío.
+    async function expandInlineClient(text) {
+      if (!String(text).trim()) { showToast('Estructura vacía: al aplicar se borraría la sección'); return null; }
+      const lines = String(text).split('\n');
+      const parts = [];
+      for (const ln of lines) {
+        if (!isEmmetLine(ln)) { parts.push(ln); continue; }
         try {
           const r = await fetch(BRIDGE_BASE + '/emmet', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ abbreviation: seg, localVars: structLocalVars })
+            body: JSON.stringify({ abbreviation: ln.trim(), localVars: structLocalVars })
           });
           const j = await r.json();
           if (!r.ok || !j.ok) { showToast('Error: ' + (j.error || 'desconocido')); return null; }
-          htmlParts.push(j.html);
+          const indent = (ln.match(/^\s*/) || [''])[0];
+          parts.push(j.html.split('\n').map((l, i) => (l.trim() || i === 0 ? indent + l : l)).join('\n'));
         } catch (err) {
           showToast('No se pudo contactar con el puente (puerto 3000)');
           console.error(err);
           return null;
         }
       }
-      return htmlParts.join('\n');
+      return parts.join('\n');
     }
+
+    // v0.14.0: Tab expande la línea emmet bajo el caret in situ (vía /emmet)
+    emmetInput.addEventListener('keydown', async (e) => {
+      if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      const v = emmetInput.value;
+      const pos = emmetInput.selectionStart;
+      const lineStart = v.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+      const nl = v.indexOf('\n', pos);
+      const lineEnd = nl === -1 ? v.length : nl;
+      const line = v.slice(lineStart, lineEnd);
+      if (!isEmmetLine(line)) return;
+      e.preventDefault();
+      try {
+        const r = await fetch(BRIDGE_BASE + '/emmet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ abbreviation: line.trim(), localVars: structLocalVars })
+        });
+        const j = await r.json();
+        if (!r.ok || !j.ok) { showToast('Error: ' + (j.error || 'desconocido'), 'warn', 5000); return; }
+        const indent = (line.match(/^\s*/) || [''])[0];
+        const expanded = j.html.split('\n').map((l, i) => (l.trim() || i === 0 ? indent + l : l)).join('\n');
+        emmetInput.value = v.slice(0, lineStart) + expanded + v.slice(lineEnd);
+        emmetInput.selectionStart = emmetInput.selectionEnd = lineStart + expanded.length;
+        emmetInput.dispatchEvent(new Event('input'));
+      } catch (err) {
+        showToast('No se pudo contactar con el puente (puerto 3000)');
+      }
+    });
 
     btnEmmetPreview.addEventListener('click', async () => {
       if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
-      const html = await expandSegments();
-      if (!html) return;
+      const html = await expandInlineClient(emmetInput.value);
+      if (html == null) return;
       clearEmmetPreview();
       // reemplazar en vivo el nodo raíz por lo expandido (se deshace al cerrar/editar)
       structOriginal = currentTarget;
@@ -1178,9 +1213,9 @@
       if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
       let html = structHtmlCache;
       if (!html) {
-        html = await expandSegments();
-        if (!html && splitEmmetSegments(emmetInput.value).length) return; // hubo error
-        structHtmlCache = html || '';
+        html = await expandInlineClient(emmetInput.value);
+        if (html == null) return; // vacío o hubo error
+        structHtmlCache = html;
       }
       try {
         const r = await fetch(BRIDGE_BASE + '/structure-apply', {
@@ -1192,9 +1227,8 @@
             selector: currentSelector,
             index: currentIndex,
             rootDv: structRootDv || undefined,
-            abbreviation: emmetInput.value,
-            contentFile: guessContentFile(),
-            literalVars: structLiteralVars
+            html: emmetInput.value, // v0.14.0: vista HTML plano; las líneas emmet inline se expanden en el puente
+            contentFile: guessContentFile()
           })
         });
         const j = await r.json();

@@ -1644,17 +1644,19 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
   }
 
   // v0.13.7 (issue #6): validar el round-trip — la abreviatura servida debe re-expandirse
-  // sola (preprocess + emmet por segmentos `---`). Si falla, se loguea el error y se avisa
-  // en la respuesta (roundTrip.ok=false) para no servir una vista que el apply rompería.
+  // sola (preprocess + emmet por segmentos `---`). Sólo en vista emmet; en HTML plano no
+  // hay capa emmet que re-expandir (v0.14.0).
   let roundTrip = { ok: true };
-  try {
-    for (const seg of splitSections(ser.abbreviation)) {
-      const pre = preprocessAbbreviation(seg, localVars);
-      expandEmmet(pre.abbr, emmetSnippets);
+  if (viewFormat === 'emmet') {
+    try {
+      for (const seg of splitSections(ser.abbreviation)) {
+        const pre = preprocessAbbreviation(seg, localVars);
+        expandEmmet(pre.abbr, emmetSnippets);
+      }
+    } catch (err) {
+      roundTrip = { ok: false, error: String(err.message).split('\n')[0] };
+      console.error('[structure] round-trip roto en', relFile, 'dv=' + ((root.attribs || {})[DV_ATTR] || '?') + ':', roundTrip.error);
     }
-  } catch (err) {
-    roundTrip = { ok: false, error: String(err.message).split('\n')[0] };
-    console.error('[structure] round-trip roto en', relFile, 'dv=' + ((root.attribs || {})[DV_ATTR] || '?') + ':', roundTrip.error);
   }
 
   return sendJson(res, 200, {

@@ -273,6 +273,23 @@ test('POST /structure-apply html: vacío borra la sección; rootDv obsoleto → 
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
+/* ---------------- cliente servido (fase 2) ---------------- */
+
+test('cliente v0.14.0: pestaña Estructura en HTML plano (format html, Tab expande emmet inline, panel ancho, apply envía html)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes("format: 'html'"), 'loadStructure pide format html');
+  assert.ok(text.includes('j.htmlView'), 'usa htmlView del puente');
+  assert.ok(text.includes('function isEmmetLine'), 'detección de líneas emmet inline en el cliente');
+  assert.ok(text.includes("e.key !== 'Tab'"), 'Tab expande la línea emmet in situ');
+  assert.ok(text.includes('html: emmetInput.value'), 'apply envía html (no abbreviation)');
+  assert.ok(text.includes('vi-wide'), 'panel ancho en la pestaña Estructura');
+  assert.ok(text.includes("panelEl.classList.toggle('vi-wide', name === 'estructura')"), 'vi-wide sólo en estructura');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
 /* ---------------- harness sobre los layouts reales de osteo ---------------- */
 
 test('harness osteo: round-trip HTML plano de todas las secciones reales (semánticamente idéntico)', { skip: !fs.existsSync(OSTEO) }, () => {
