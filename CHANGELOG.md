@@ -2,6 +2,19 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.14] - 2026-12-18
+
+### Corregido
+- **Issue #7 (hallazgo en osteo): `/structure-apply` ya no rompe Hugo dentro de `{{ range }}`.** El texto literal dentro de un bloque (p. ej. el separador `·` de `equipo.html`) se migraba a `{{ .Params.texto }}` + clave en el `.md`, y dentro del `range` el dot es el item → `can't evaluate field Params` → home en 500. Ahora: (1) en la serialización, el texto literal dentro de `range`/`with` se sirve como string Hugo (`="·"` → `{{ "·" }}`), nunca como variable del `.md`; (2) si la sección está dentro de un `range`, el apply **no toca el `.md`** (`mdSkippedInRange: true` en la respuesta); (3) aviso temprano (`warnings`) si el resultado deja una expr con `.` dentro de `range`/`with` (nueva `dotExprInsideBlock`); (4) **render check post-apply**: si el proyecto tiene config de Hugo y `hugo` en el PATH, el puente compila a un dir temporal tras escribir y, si falla, **revierte layout y .md** y devuelve el error real de Hugo (500 con `hint`).
+
+### Añadido
+- **Petición #8 — toasts del panel:** los avisos `warn`/`error` quedan **fijos con botón ×** hasta cerrarlos (antes se auto-ocultaban a los 5 s y no daba tiempo a leerlos); `success`/info siguen auto-ocultándose (2 s por defecto, `ms` configurable; `ms: 0` fuerza fijo).
+- **Petición #9 — ⌘S / Ctrl+S en el panel:** guarda la pestaña activa (Estilo → Guardar, Estructura → Aplicar) cuando el foco está dentro del panel (shadow DOM vía `getRootNode().activeElement`); fuera del panel no se secuestra el atajo. Tooltip en los botones.
+- **Petición #10 — no-wrap en los editores:** el editor de clases, el de Estructura y la preview usan `white-space: pre` + scroll horizontal (antes `pre-wrap` partía las clases largas).
+
+### Tests
+- 114 en verde: `dotExprInsideBlock` (range/with sí, if suelto no, `$var` no, comentarios Hugo fuera), `serializeRoot` con texto literal dentro de range (`="·"`, `literalVars` vacío) y fuera (sigue migrando), E2E del issue #7 (apply dentro de range: `{{ "·" }}` en el layout, `.md` intacto, `mdSkippedInRange`), test del range actualizado (warnings + .md intacto), y test del cliente servido (vi-toast-x, sticky, KeyS, no-wrap).
+
 ## [0.13.13] - 2026-12-17
 
 ### Corregido

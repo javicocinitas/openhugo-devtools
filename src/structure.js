@@ -350,7 +350,15 @@ function serializeText(data, invAliases, allowVars, localVars, ctx) {
     }
     return { kind: 'expr', value: stripLocalDollar(matches.join(' '), localVars) };
   }
-  // hay texto literal → se migra a una variable del .md con el texto como valor inicial
+  // hay texto literal
+  if (allowVars === false) {
+    // v0.13.14 (issue #7): dentro de {{ range }}/{{ with }} el dot es el item, no la
+    // página → NO migrar el texto a .Params (Hugo revienta: "can't evaluate field
+    // Params"). Se sirve como string literal Hugo (="texto") y al aplicar vuelve
+    // como {{ "texto" }}, que sí es válido dentro del bucle y no toca el .md.
+    return { kind: 'expr', value: JSON.stringify(t) };
+  }
+  // fuera de bloques: se migra a una variable del .md con el texto como valor inicial
   const name = slugify(t, ctx.usedSlugs);
   ctx.literalVars[name] = t;
   return { kind: 'var', name, literal: t };
@@ -624,6 +632,32 @@ function templatesBalanced(s) {
   return depth === 0;
 }
 
+/**
+ * v0.13.14 (issue #7): detecta expresiones que empiezan con `.` (`.Params.x`,
+ * `.Title`, alias…) DENTRO de un bloque que CAMBIA el dot (range/with; en ellos
+ * el dot pasa a ser el item). Hugo fallaría al renderizar en casos como
+ * `{{ range $i, $item := .Params.items }}{{ .Params.texto }}` ("can't evaluate
+ * field Params in type interface {}"). `if`/`block`/`define` NO cambian el dot.
+ * Las aperturas se chequean con el estado ANTERIOR (su expr usa el dot exterior).
+ * Devuelve la expr problemática o null.
+ */
+function dotExprInsideBlock(html) {
+  const t = stripHugoCommentsLocal(String(html));
+  const re = /\{\{-?\s*([^{}]+?)\s*-?\}\}/g;
+  const stack = [];
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    const expr = m[1].trim();
+    const opener = expr.match(/^(range|if|with|block|define)\b/);
+    const isEnd = /^end$/.test(expr);
+    const dotChanged = stack.filter(k => k === 'range' || k === 'with').length;
+    if (!opener && !isEnd && dotChanged > 0 && expr.startsWith('.')) return expr;
+    if (opener) stack.push(opener[1]);
+    else if (isEnd && stack.length) stack.pop();
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Autoinsert de variables en el .md de content/                       */
 /* ------------------------------------------------------------------ */
@@ -708,5 +742,6 @@ module.exports = {
   matchIntoFragment: matchDvIntoFragment,
   tplCounts,
   templatesBalanced,
+  dotExprInsideBlock,
   insertVarsIntoMarkdown
 };

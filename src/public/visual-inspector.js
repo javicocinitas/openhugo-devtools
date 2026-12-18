@@ -339,7 +339,7 @@
         width: 100%; min-height: 150px; margin: 0; padding: 8px 0 0; /* aire bajo el selector de la cabecera */
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 14px; font-weight: 600; line-height: 1.5;
-        white-space: pre-wrap; word-break: break-all;
+        white-space: pre; overflow: auto; /* v0.13.14 (petición #10): no-wrap + scroll horizontal */
         box-sizing: border-box; border: none; outline: none;
         flex: 1;
       }
@@ -366,12 +366,18 @@
       .vi-btn.success:hover { background: #059669; }
       .vi-toast {
         position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 10px; max-width: min(90vw, 560px);
         background: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 10px 16px; border-radius: 8px;
         font-size: 12px; z-index: 2147483648; opacity: 0; pointer-events: none; transition: opacity 0.2s;
       }
       .vi-toast.show { opacity: 1; }
       .vi-toast.success { background: #10b981; color: #ffffff; border-color: #10b981; }
-      .vi-toast.warn { background: #b45309; color: #ffffff; border-color: #b45309; } /* v0.13.10: avisos (p. ej. class="{{ … }}") visibles más tiempo */
+      .vi-toast.warn { background: #b45309; color: #ffffff; border-color: #b45309; } /* v0.13.10: avisos (p. ej. class="{{ … }}") */
+      /* v0.13.14 (petición #8): warn/error quedan FIJOS con botón × hasta cerrarlos */
+      .vi-toast.sticky { pointer-events: auto; }
+      .vi-toast-x { display: none; flex: none; background: none; border: none; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 5px; border-radius: 5px; opacity: 0.85; }
+      .vi-toast-x:hover { opacity: 1; background: rgb(255 255 255 / 0.18); }
+      .vi-toast.sticky .vi-toast-x { display: inline-block; }
       #${FLOAT_BTN_ID} {
         position: fixed; right: 24px; bottom: 24px; width: 48px; height: 48px;
         background: #ef4444; border: 2px solid #dc2626; border-radius: 12px;
@@ -384,12 +390,12 @@
       .vi-block { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
       .vi-block-title { font-weight: 700; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
       /* Textarea de estructura: transparente como la caja de estilo (sin caja) */
-      .vi-textarea-emmet { width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none; background: transparent; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; resize: none; box-sizing: border-box; flex: 1; }
+      .vi-textarea-emmet { width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none; background: transparent; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre; overflow: auto; resize: none; box-sizing: border-box; flex: 1; } /* v0.13.14 (#10): no-wrap */
       .vi-classes-toggle { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #94a3b8; cursor: pointer; white-space: nowrap; padding: 0 2px; user-select: none; }
       .vi-classes-toggle:hover { color: #e2e8f0; }
       .vi-classes-toggle input { accent-color: #3b82f6; margin: 0; }
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #334155; border-radius: 8px; font-size: 12px; background: #1e293b; color: #e2e8f0; box-sizing: border-box; }
-      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 170px; overflow-y: auto; color: #cbd5e1; }
+      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre; max-height: 170px; overflow: auto; color: #cbd5e1; } /* v0.13.14 (#10): no-wrap */
       /* Pestañas del panel */
       .vi-head { display: flex; flex-direction: column; gap: 6px; }
       .vi-ref-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 22px; /* hueco para la × de cerrar */ }
@@ -453,7 +459,7 @@
           <div class="vi-actions">
             <button class="vi-btn" id="vi-undo">Deshacer</button>
             <button class="vi-btn" id="vi-copy">Copiar</button>
-            <button class="vi-btn primary" id="vi-save">Guardar</button>
+            <button class="vi-btn primary" id="vi-save" title="Guardar (⌘S / Ctrl+S)">Guardar</button>
           </div>
         </div>
         <div class="vi-tab-page" data-tab="estructura">
@@ -464,13 +470,13 @@
           <pre class="vi-preview" id="vi-emmet-html" style="display:none"></pre>
           <div class="vi-actions">
             <button class="vi-btn" id="vi-emmet-preview">Previsualizar</button>
-            <button class="vi-btn success" id="vi-emmet-apply">Aplicar</button>
+            <button class="vi-btn success" id="vi-emmet-apply" title="Aplicar (⌘S / Ctrl+S)">Aplicar</button>
             <label class="vi-classes-toggle" id="vi-emmet-classes-label" title="mostrar las clases en el emmet"><input type="checkbox" id="vi-emmet-classes"> clases</label>
           </div>
         </div>
         </div>
       </div>
-      <div class="vi-toast" id="vi-toast">Guardado en disco</div>
+      <div class="vi-toast" id="vi-toast" role="status"><span id="vi-toast-msg">Guardado en disco</span><button class="vi-toast-x" id="vi-toast-x" type="button" aria-label="Cerrar aviso" title="Cerrar">×</button></div>
     `;
     shadow.appendChild(panel);
 
@@ -488,6 +494,8 @@
     const btnSave = $('#vi-save');
     const btnClose = $('#vi-close');
     const toast = $('#vi-toast');
+    const toastMsg = $('#vi-toast-msg');
+    const toastX = $('#vi-toast-x');
     const refEl = $('#vi-ref');
     const btnCopyRef = $('#vi-copy-ref');
     const inrangeEl = $('#vi-inrange');
@@ -777,13 +785,22 @@
       textarea: !!textarea, btnClose: !!btnClose, btnSave: !!btnSave
     });
 
-    function showToast(msg, cls, ms) {
-      toast.textContent = msg;
-      if (cls) toast.className = 'vi-toast ' + cls;
-      else toast.className = 'vi-toast';
-      toast.classList.add('show');
-      setTimeout(() => toast.classList.remove('show'), ms || 2000); // v0.13.10: avisos con ms propio (más visibles)
+    let toastTimer = null;
+    function hideToast() {
+      if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+      toast.classList.remove('show', 'sticky');
     }
+    function showToast(msg, cls, ms) {
+      // v0.13.14 (petición #8): warn/error quedan FIJOS con botón × (da tiempo a leerlos);
+      // success/info se auto-ocultan (ms por defecto 2000). ms=0 fuerza fijo.
+      hideToast();
+      toastMsg.textContent = msg;
+      toast.className = 'vi-toast' + (cls ? ' ' + cls : '');
+      toast.classList.add('show');
+      if (cls === 'warn' || cls === 'error' || ms === 0) toast.classList.add('sticky');
+      else toastTimer = setTimeout(hideToast, ms || 2000);
+    }
+    toastX.addEventListener('click', hideToast);
 
     // Muestra una pestaña y oculta las demás (.vi-tab-page.show)
     function showTab(name) {
@@ -1401,6 +1418,19 @@
         e.preventDefault();
         if (inspectorEnabled) disableInspector();
         else enableInspector();
+      }
+      // v0.13.14 (petición #9): ⌘S / Ctrl+S guarda la pestaña activa del panel
+      // (Estilo → Guardar, Estructura → Aplicar). Sólo si el foco está dentro
+      // del panel (shadow DOM: getRootNode().activeElement); si no, se deja
+      // al navegador (no se secuestra el atajo de la página).
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === 'KeyS') {
+        const ae = shadow.getRootNode().activeElement;
+        if (panelEl.style.display === 'flex' && ae && panelEl.contains(ae)) {
+          e.preventDefault();
+          const activeTab = shadow.querySelector('.vi-tab.active');
+          if (activeTab && activeTab.dataset.tab === 'estructura') btnEmmetApply.click();
+          else btnSave.click();
+        }
       }
       if (e.key === 'Escape') {
         if (panelEl.style.display === 'flex') hidePanel();

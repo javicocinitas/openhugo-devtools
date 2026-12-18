@@ -14,6 +14,7 @@ const {
   findSectionRoot,
   matchDvIntoFragment,
   templatesBalanced,
+  dotExprInsideBlock,
   insertVarsIntoMarkdown,
   DEFAULT_VAR_ALIASES
 } = require('../src/structure.js');
@@ -447,12 +448,15 @@ test('POST /structure-apply: vacío borra la sección; rootDv obsoleto → 404; 
   close(server);
 });
 
-test('POST /structure-apply dentro de {{ range }}: inRange, sin dv nuevos, plantillas intactas', async () => {
+test('POST /structure-apply dentro de {{ range }} (issue #7): inRange, el .md NO se toca, warning si queda .Params en el bucle', async () => {
   const dir = makeProject();
+  const layoutFile = path.join(dir, 'layouts', 'index.html');
+  const mdFile = path.join(dir, 'content', '_index.md');
   fs.writeFileSync(
-    path.join(dir, 'layouts', 'index.html'),
+    layoutFile,
     '{{ define "main" }}\n{{ range .Pages }}\n<article class="card"><h2>{{ .Title }}</h2><p>{{ .Params.desc }}</p></article>\n{{ end }}\n{{ end }}\n'
   );
+  const beforeMd = fs.readFileSync(mdFile, 'utf8');
   const { server, base } = await startBridge(dir);
   const struct = await post(base, '/structure', { filePath: 'layouts/index.html', selector: 'article > h2', index: 0 });
   assert.strictEqual(struct.status, 200);
@@ -468,10 +472,16 @@ test('POST /structure-apply dentro de {{ range }}: inRange, sin dv nuevos, plant
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
   assert.strictEqual(r.body.inRange, true);
   assert.deepStrictEqual(r.body.assignedDvs, []);
-  const after = fs.readFileSync(path.join(dir, 'layouts', 'index.html'), 'utf8');
+  // v0.13.14 (issue #7): dentro de range el .md no se modifica y se avisa
+  assert.strictEqual(r.body.mdSkippedInRange, true);
+  assert.deepStrictEqual(r.body.insertedVars, []);
+  assert.ok(Array.isArray(r.body.warnings) && r.body.warnings.length > 0 && r.body.warnings[0].includes('dentro de un bloque'),
+    'warning por expr con . dentro del bloque: ' + JSON.stringify(r.body.warnings));
+  const after = fs.readFileSync(layoutFile, 'utf8');
   assert.ok(after.includes('{{ range .Pages }}') && after.includes('{{ end }}'));
   assert.ok(after.includes('{{ .Title }}') && after.includes('{{ .Params.desc }}'));
   assert.ok(after.includes('{{ .Params.nueva_var }}'));
+  assert.strictEqual(fs.readFileSync(mdFile, 'utf8'), beforeMd, '.md intacto (no se toca dentro de range)');
   close(server);
 });
 
@@ -621,5 +631,77 @@ test('el cliente avisa si el round-trip servido no es válido (issue #6)', async
   const res = await fetch(base + '/visual-inspector.js');
   const text = await res.text();
   assert.ok(text.includes('roundTrip') && text.includes('round-trip'), 'el cliente muestra el aviso de roundTrip');
+  close(server);
+});
+
+/* ------------------------------------------------------------------ */
+/* v0.13.14 (issue #7): texto literal dentro de {{ range }} no se       */
+/* migra a .Params (rompería Hugo); el .md no se toca dentro de range;  */
+/* render check post-apply con revert automático.                       */
+/* ------------------------------------------------------------------ */
+
+test('dotExprInsideBlock (issue #7): detecta expr con . dentro de range/with; no fuera, no con $var, no en if suelto', () => {
+  assert.strictEqual(dotExprInsideBlock('<p>{{ .Params.titulo }}</p>'), null);
+  assert.strictEqual(dotExprInsideBlock('{{ range .Pages }}<p>{{ .Title }}</p>{{ end }}'), '.Title');
+  assert.strictEqual(dotExprInsideBlock('{{ range $i, $item := .Params.items }}{{ $item }}{{ end }}'), null);
+  assert.strictEqual(dotExprInsideBlock('{{ with .Params.x }}{{ .Params.y }}{{ end }}'), '.Params.y');
+  assert.strictEqual(dotExprInsideBlock('{{ if .Params.ok }}<p>{{ .Params.dentro }}</p>{{ end }}'), null, 'if no cambia el dot');
+  assert.strictEqual(dotExprInsideBlock('{{ range .Pages }}{{ if .Params.flag }}{{ .Params.x }}{{ end }}{{ end }}'), '.Params.x', 'range con if dentro: el dot sigue siendo el item');
+  assert.strictEqual(dotExprInsideBlock('{{/* comentario {{ .Params.x }} */}}<p>{{ .Params.ok }}</p>'), null, 'los comentarios Hugo no cuentan');
+});
+
+test('serializeRoot (issue #7): texto literal dentro de range → ="texto" y literalVars vacío; fuera de range sí migra', () => {
+  const html = '<section data-dv="40"><p data-dv="45">{{ range $i, $item := $eq.items }}{{ if $i }}<span class="sep">·</span>{{ end }}{{ $item }}{{ end }}</p></section>';
+  const ser = serializeRoot(load(html)('section').get(0), DEFAULT_VAR_ALIASES, { rangeCheck: (el) => el.tagName === 'span', localVars: ['eq'] });
+  assert.ok(ser.abbreviation.includes('"·"'), 'el · se sirve como string literal: ' + ser.abbreviation);
+  assert.ok(!ser.abbreviation.includes('=texto'));
+  assert.deepStrictEqual(ser.literalVars, {}, 'dentro de range no se migra nada al .md');
+
+  const html2 = '<section data-dv="1"><h2>Título de la sección</h2></section>';
+  const ser2 = serializeRoot(load(html2)('section').get(0), DEFAULT_VAR_ALIASES, { rangeCheck: () => false, localVars: [] });
+  assert.deepStrictEqual(ser2.literalVars, { titulo_de_la_seccion: 'Título de la sección' }, 'fuera de range sigue migrando (sin regresión)');
+});
+
+test('issue #7 E2E: texto literal dentro de {{ range }} → ="·" (string Hugo), nunca .Params; apply no toca el .md', async () => {
+  const dir = makeProject();
+  const layoutFile = path.join(dir, 'layouts', 'index.html');
+  const mdFile = path.join(dir, 'content', '_index.md');
+  fs.writeFileSync(
+    layoutFile,
+    '{{ define "main" }}\n{{ $eq := .Params.equipo }}\n' +
+    '<section data-dv="40">\n  <p data-dv="45">{{ range $i, $item := $eq.destacado_items }}{{ if $i }} <span class="sep">·</span> {{ end }}{{ $item }}{{ end }}</p>\n</section>\n{{ end }}\n'
+  );
+  const beforeMd = fs.readFileSync(mdFile, 'utf8');
+  const { server, base } = await startBridge(dir);
+
+  const struct = await post(base, '/structure', { filePath: 'layouts/index.html', dv: '40', selector: 'section', index: 0 });
+  assert.strictEqual(struct.status, 200, JSON.stringify(struct.body));
+  assert.ok(struct.body.abbreviation.includes('"·"'), 'el · se sirve como ="·", no como =texto: ' + struct.body.abbreviation);
+  assert.ok(!struct.body.abbreviation.includes('=texto'));
+  assert.deepStrictEqual(struct.body.literalVars, {}, 'dentro de range no se genera literalVars');
+
+  const r = await post(base, '/structure-apply', {
+    filePath: 'layouts/index.html', dv: '40', selector: 'section', index: 0,
+    abbreviation: struct.body.abbreviation, contentFile: 'content/_index.md', literalVars: struct.body.literalVars
+  });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual(r.body.insertedVars, [], 'no se inserta ninguna variable nueva en el .md');
+  const after = fs.readFileSync(layoutFile, 'utf8');
+  assert.ok(after.includes('{{ "·" }}'), 'el separador queda como string Hugo válido dentro del range');
+  assert.ok(!after.includes('.Params.texto'), 'nunca se genera .Params.texto dentro del range');
+  assert.strictEqual(fs.readFileSync(mdFile, 'utf8'), beforeMd, '.md intacto');
+  close(server);
+});
+
+test('cliente v0.13.14: toast fijo con × en warn/error, atajo ⌘S/Ctrl+S (KeyS) y no-wrap en los editores (peticiones #8/#9/#10)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('vi-toast-x'), 'el toast lleva botón ×');
+  assert.ok(text.includes('sticky'), 'warn/error quedan fijos (sticky) hasta cerrarlos');
+  assert.ok(text.includes('KeyS') && text.includes('metaKey'), 'atajo ⌘S / Ctrl+S');
+  assert.ok(/vi-textarea-emmet[^}]*white-space:\s*pre/.test(text), 'editor de estructura sin wrap');
+  assert.ok(/vi-highlight, \.vi-textarea[^}]*white-space:\s*pre/.test(text), 'editor de clases sin wrap');
   close(server);
 });

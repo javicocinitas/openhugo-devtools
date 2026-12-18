@@ -60,7 +60,9 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const cheerio = require('cheerio');
 const { expandEmmet } = require('./emmet.js');
 const { listContentFiles, validateMarkdown } = require('./content.js');
@@ -75,6 +77,7 @@ const {
   matchDvIntoFragment,
   tplCounts,
   templatesBalanced,
+  dotExprInsideBlock,
   insertVarsIntoMarkdown
 } = require('./structure.js');
 const {
@@ -404,6 +407,42 @@ function isInRange(html, startOffset) {
   const openers = (prefix.match(/\{\{-?\s*(range|if|with)\b/g) || []).length;
   const closers = (prefix.match(/\{\{-?\s*end\s*-?\}\}/g) || []).length;
   return openers > closers;
+}
+
+/** Localiza el binario `hugo` en el PATH (o null). */
+function whichHugo() {
+  const exts = process.platform === 'win32' ? String(process.env.PATHEXT || '.EXE').split(';') : [''];
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = path.join(dir, 'hugo' + ext.toLowerCase());
+      try { fs.accessSync(p, fs.constants.X_OK); return p; } catch { /* siguiente */ }
+    }
+  }
+  return null;
+}
+
+const HUGO_CONFIG_FILES = ['hugo.toml', 'hugo.yaml', 'hugo.yml', 'config.toml', 'config.yaml'];
+
+/**
+ * v0.13.14 (issue #7): render check — compila el proyecto a un dir temporal.
+ * Devuelve { ok:true } o { ok:false, error } con la primera línea de error de Hugo.
+ */
+function hugoRenderCheck(projectRoot, hugoBin) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'openhugo-render-'));
+  try {
+    const r = spawnSync(hugoBin, ['--quiet', '--destination', tmp], { cwd: projectRoot, encoding: 'utf8', timeout: 30000 });
+    if (r.error) return { ok: false, error: 'no se pudo ejecutar hugo: ' + r.error.message };
+    if (r.status !== 0) {
+      const log = String(r.stderr || '') + '\n' + String(r.stdout || '');
+      const line = log.split('\n').map(l => l.trim()).find(l => /error|failed|panic/i.test(l))
+        || ('hugo terminó con código ' + r.status);
+      return { ok: false, error: line };
+    }
+    return { ok: true };
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* tmp */ }
+  }
 }
 
 /** Localiza un nodo por data-dv con cheerio+offsets. null si no está; { ambiguous } si hay varios. */
@@ -1691,6 +1730,7 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
   let output;
   const assignedDvs = [];
   const allVars = [];
+  const warnings = [];
   let deleted = false;
 
   if (segments.length === 0) {
@@ -1737,6 +1777,16 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
 
     output = target.html.slice(0, loc.startOffset) + newHtml + target.html.slice(loc.endOffset);
 
+    // v0.13.14 (issue #7): aviso temprano si el resultado deja una expr con `.`
+    // (.Params.x, .Title, alias) dentro de un bloque (range/with/if). NO se rechaza
+    // en falso: hay casos legítimos (p. ej. {{ range .Pages }} + {{ .Title }}).
+    // El render check tras escribir (abajo) es el que confirma de verdad si Hugo
+    // compila, y revierte si no.
+    const badDot = dotExprInsideBlock(output);
+    if (badDot) {
+      warnings.push(`{{ ${badDot} }} queda dentro de un bloque ({{ range }}/{{ with }}/{{ if }}): si el item no es una página, Hugo dará error al renderizar`);
+    }
+
     // Guardas de plantillas: el archivo completo debe quedar balanceado y el
     // delta de la sección solo puede crecer en parejas {{ }} emparejadas (=var nuevas)
     if (!templatesBalanced(output)) {
@@ -1757,12 +1807,19 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
   }
 
   // Autoinsert de variables en el .md (todo en memoria y validado ANTES de escribir nada)
+  // v0.13.14 (issue #7): si la sección está dentro de {{ range }} NO se toca el .md:
+  // las variables del .md no existen dentro del bucle (el dot es el item).
   let mdResult = null;
-  if (contentFile) {
+  let mdTarget = null;
+  let mdPrevContent = null;
+  const mdSkippedInRange = !!(contentFile && inRange);
+  if (contentFile && !inRange) {
     const ct = resolveContentFile(contentFile, contentDir);
     if (ct.error) return sendJson(res, 400, { ok: false, error: ct.error });
     const existed = fs.existsSync(ct.abs);
     const cur = existed ? fs.readFileSync(ct.abs, 'utf8') : null;
+    mdTarget = ct;
+    mdPrevContent = cur;
     // literalVars: texto hardcodeado migrado a variable → valor inicial = el texto original
     const initialValues = (body.literalVars && typeof body.literalVars === 'object') ? body.literalVars : null;
     mdResult = insertVarsIntoMarkdown(cur, allVars, aliases, ct, initialValues);
@@ -1772,11 +1829,13 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
   }
 
   // Escribir: primero el layout, luego el .md (ya validado)
+  const originalLayoutHtml = target.html;
   try {
     fs.writeFileSync(target.file, output, 'utf8');
   } catch (err) {
     return sendJson(res, 500, { ok: false, error: `No se pudo escribir el layout: ${err.message}` });
   }
+  let mdWritten = false;
   if (mdResult && (mdResult.inserted.length > 0 || mdResult.created)) {
     try {
       if (backups) {
@@ -1784,12 +1843,40 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
       }
       fs.mkdirSync(path.dirname(mdResult.abs), { recursive: true });
       fs.writeFileSync(mdResult.abs, mdResult.md, 'utf8');
+      mdWritten = true;
     } catch (err) {
+      // revertir el layout para no dejar la web rota a medias
+      try { fs.writeFileSync(target.file, originalLayoutHtml, 'utf8'); } catch { /* mejor esfuerzo */ }
       return sendJson(res, 500, { ok: false, error: `La estructura se guardó en ${relFile} pero falló escribir ${mdResult.rel}: ${err.message}` });
     }
   }
 
+  // v0.13.14 (issue #7): render check — si Hugo no compila lo recién escrito
+  // (p. ej. {{ .Params.x }} dentro de un {{ range }} cuyo item no es página),
+  // se revierte layout y .md y se devuelve el error real de Hugo.
+  const projectRoot = path.dirname(layoutsDir);
+  const hasHugoCfg = HUGO_CONFIG_FILES.some(f => fs.existsSync(path.join(projectRoot, f)));
+  const hugoBin = whichHugo();
+  if (hasHugoCfg && hugoBin) {
+    const chk = hugoRenderCheck(projectRoot, hugoBin);
+    if (!chk.ok) {
+      try { fs.writeFileSync(target.file, originalLayoutHtml, 'utf8'); } catch { /* mejor esfuerzo */ }
+      if (mdWritten && mdTarget) {
+        try {
+          if (mdPrevContent == null) fs.rmSync(mdTarget.abs, { force: true });
+          else fs.writeFileSync(mdTarget.abs, mdPrevContent, 'utf8');
+        } catch { /* mejor esfuerzo */ }
+      }
+      return sendJson(res, 500, {
+        ok: false,
+        error: 'Hugo no compila tras el cambio (revertido automáticamente): ' + chk.error,
+        hint: 'El error de Hugo indica archivo y línea. Dentro de {{ range }}/{{ with }} usa la variable del bucle ($item…), no .Params.'
+      });
+    }
+  }
+
   return sendJson(res, 200, {
+    warnings,
     ok: true,
     file: relFile,
     rootDv: (root.attribs && root.attribs[DV_ATTR]) || (rootDv ? String(rootDv) : null),
@@ -1800,6 +1887,7 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     insertedVars: mdResult ? mdResult.inserted : [],
     unusedVars: mdResult ? mdResult.unused : [],
     contentFile: contentFile || null,
+    mdSkippedInRange,
     inRange,
     message: deleted
       ? 'Sección eliminada del layout'
