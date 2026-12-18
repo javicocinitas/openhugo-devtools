@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.13.15] - 2026-12-18
+
+### Corregido
+- **Petición #10 mal interpretada en v0.13.14:** los editores quedaron en no-wrap con scroll horizontal. Corregido: vuelven al **wrap** (`white-space: pre-wrap`) pero la línea se rompe **solo entre clases/tokens** (`word-break: normal; overflow-wrap: break-word`): una clase nunca se parte por la mitad salvo que ella sola no quepa en la línea, y no hay scroll horizontal. Aplica al editor de clases (`.vi-highlight`/`.vi-textarea`), al de Estructura (`.vi-textarea-emmet`) y a la preview (`.vi-preview`).
+
+### Tests
+- 114 en verde (aserción del cliente actualizada: `pre-wrap` sin `break-all`, con `overflow-wrap: break-word` y sin `overflow: auto` en el editor de clases).
+
 ## [0.13.14] - 2026-12-18
 
 ### Corregido

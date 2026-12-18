@@ -339,7 +339,9 @@
         width: 100%; min-height: 150px; margin: 0; padding: 8px 0 0; /* aire bajo el selector de la cabecera */
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 14px; font-weight: 600; line-height: 1.5;
-        white-space: pre; overflow: auto; /* v0.13.14 (petición #10): no-wrap + scroll horizontal */
+        /* v0.13.15 (#10 corregido): wrap ENTRE clases (nunca partidas por la mitad salvo
+           que una sola no quepa en la línea) y SIN scroll horizontal */
+        white-space: pre-wrap; word-break: normal; overflow-wrap: break-word;
         box-sizing: border-box; border: none; outline: none;
         flex: 1;
       }
@@ -390,12 +392,12 @@
       .vi-block { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
       .vi-block-title { font-weight: 700; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
       /* Textarea de estructura: transparente como la caja de estilo (sin caja) */
-      .vi-textarea-emmet { width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none; background: transparent; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre; overflow: auto; resize: none; box-sizing: border-box; flex: 1; } /* v0.13.14 (#10): no-wrap */
+      .vi-textarea-emmet { width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none; background: transparent; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; overflow-y: auto; resize: none; box-sizing: border-box; flex: 1; } /* v0.13.15 (#10): wrap entre tokens, sin scroll horizontal */
       .vi-classes-toggle { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #94a3b8; cursor: pointer; white-space: nowrap; padding: 0 2px; user-select: none; }
       .vi-classes-toggle:hover { color: #e2e8f0; }
       .vi-classes-toggle input { accent-color: #3b82f6; margin: 0; }
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #334155; border-radius: 8px; font-size: 12px; background: #1e293b; color: #e2e8f0; box-sizing: border-box; }
-      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre; max-height: 170px; overflow: auto; color: #cbd5e1; } /* v0.13.14 (#10): no-wrap */
+      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 170px; overflow-y: auto; color: #cbd5e1; } /* v0.13.15 (#10): wrap suave */
       /* Pestañas del panel */
       .vi-head { display: flex; flex-direction: column; gap: 6px; }
       .vi-ref-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 22px; /* hueco para la × de cerrar */ }

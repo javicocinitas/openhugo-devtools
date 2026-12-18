@@ -693,7 +693,7 @@ test('issue #7 E2E: texto literal dentro de {{ range }} → ="·" (string Hugo),
   close(server);
 });
 
-test('cliente v0.13.14: toast fijo con × en warn/error, atajo ⌘S/Ctrl+S (KeyS) y no-wrap en los editores (peticiones #8/#9/#10)', async () => {
+test('cliente v0.13.15: toast fijo con × en warn/error, atajo ⌘S/Ctrl+S (KeyS) y wrap ENTRE clases sin romperlas (peticiones #8/#9/#10)', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
   const res = await fetch(base + '/visual-inspector.js');
@@ -701,7 +701,11 @@ test('cliente v0.13.14: toast fijo con × en warn/error, atajo ⌘S/Ctrl+S (KeyS
   assert.ok(text.includes('vi-toast-x'), 'el toast lleva botón ×');
   assert.ok(text.includes('sticky'), 'warn/error quedan fijos (sticky) hasta cerrarlos');
   assert.ok(text.includes('KeyS') && text.includes('metaKey'), 'atajo ⌘S / Ctrl+S');
-  assert.ok(/vi-textarea-emmet[^}]*white-space:\s*pre/.test(text), 'editor de estructura sin wrap');
-  assert.ok(/vi-highlight, \.vi-textarea[^}]*white-space:\s*pre/.test(text), 'editor de clases sin wrap');
+  // #10 corregido: wrap (pre-wrap), pero sin partir clases (sin break-all) ni scroll horizontal
+  assert.ok(/vi-highlight, \.vi-textarea[^}]*white-space:\s*pre-wrap/.test(text), 'editor de clases con wrap');
+  assert.ok(!/vi-highlight, \.vi-textarea[^}]*break-all/.test(text), 'sin break-all: las clases no se parten por la mitad');
+  assert.ok(/vi-highlight, \.vi-textarea[^}]*overflow-wrap:\s*break-word/.test(text), 'una clase más larga que la línea sí se parte (sólo si no cabe entera)');
+  assert.ok(!/vi-highlight, \.vi-textarea[^}]*overflow:\s*auto/.test(text), 'sin scroll horizontal en el editor de clases');
+  assert.ok(/vi-textarea-emmet[^}]*white-space:\s*pre-wrap/.test(text) && !/vi-textarea-emmet[^}]*white-space:\s*pre;/.test(text), 'editor de estructura con wrap suave');
   close(server);
 });
