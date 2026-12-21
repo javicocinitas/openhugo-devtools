@@ -2,6 +2,17 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.14.3] - 2026-12-21 — Fix de concepto: `matchCount` se cuenta sobre el selector base (sin `:nth-child`)
+
+### Corregido
+- **Bug de concepto cazado en osteo (img de fisios guardaba en problemas):** el cliente calculaba `matchCount` con `querySelectorAll(selectorEstricto)`, y el selector estricto lleva `article:nth-child(2)` → siempre daba **1**, así que el puente no entraba en modo bucle y el locate/save caía por posición en otro partial. Ahora el cliente cuenta sobre el **selector base** (todos los `:nth-child` quitados, conservando `[data-dv]`): un item de bucle da N, un elemento único anclado por dv da 1.
+- **Segundo bug anidado:** el segmento con dv también llevaba nth posicional del DOM (`section[data-dv="120"]:nth-child(5)` — en el código es único) y el filtro de anclaje comparaba el segmento entero → la variante correcta quedaba descartada. Ahora el anclaje compara sólo el atributo `[data-dv="…"]`.
+- **Sin plantilla de bucle ya no hay 409 `loopTemplateNotFound`:** si `matchCount>1` pero no hay `{{ range }}`, es un elemento literal con hermanos (el `:nth-child` sí existe en el código) → se sigue el flujo normal (resuelve por posición dentro de la página; 409 `needsDv` si sólo existe fuera). El 409 queda sólo para `loopAmbiguous` (varios bucles sin dv de ancestro).
+
+### Tests
+- **143 en verde** (1 nuevo: dv con `:nth-child` en el mismo segmento sigue anclando por dv).
+- **E2E en navegador real (Chromium sobre osteo):** clic en la 2ª img de fisios → panel muestra "Plantilla compartida de `{{ range $f.miembros }}` — item 2 de 3 … (partials/fisios.html)"; guardado con clase de prueba → `git diff` toca sólo `fisios.html` (clase dentro del `{{ range }}`), revertido a mano después. `querySelectorAll` en el DOM real: estricto=1, base=3.
+
 ## [0.14.2] - 2026-12-21 — Anti-ambigüedad entre bucles (rama `loop-plantilla`, fix sobre v0.14.1)
 
 ### Corregido

@@ -220,3 +220,8 @@ Cada entrada: fecha, decisión, motivo, consecuencia.
 ## 2026-12-21 — Anti-ambigüedad entre bucles (v0.14.2, fix sobre loop-plantilla)
 - **Decisión:** si una variante del selector matchea dentro de `{{ range }}` de VARIOS archivos y el selector no trae `[data-dv]` de ancestro, NO se elige el primero (podía ser el bucle equivocado: caso real — guardar la clase de la img de `fisios.html` aterrizaba en `problemas.html` con el inspector viejo, cuyo selector no llevaba dv). Se devuelve `loopAmbiguous` → 409 en escritura (nada modificado) y aviso en el panel. Con dv de ancestro el selector ancla al partial correcto y no hay ambigüedad.
 - **Decisión:** el inspector sirve los JS con `Cache-Control: no-store` (ya estaba) y el selector estricto incluye `[data-dv]` de cada ancestro; para que llegue el inspector nuevo basta recargar la página (LiveReload tras guardar o F5).
+
+## 2026-12-21 — matchCount sobre el selector base, no sobre el estricto (v0.14.3)
+- **Decisión:** el `:nth-child(n)` del DOM es posicional global (p. ej. `section[data-dv=120]` es `:nth-child(5)` bajo `main`) y no existe así en el código del archivo. Por eso el selector base para contar el bucle quita TODOS los `:nth-child` conservando `[data-dv]`: un item de bucle da N, un elemento único anclado por dv da 1. El anclaje por dv en el puente compara sólo el atributo `[data-dv="…"]`, no el segmento con nth.
+- **Decisión:** si `matchCount>1` pero no hay `{{ range }}` que lo genere, NO es error: es un elemento literal con hermanos → flujo normal (el nth sí existe en el código). El 409 queda sólo para ambigüedad entre varios bucles sin dv de ancestro.
+- E2E en navegador real sobre osteo: img de fisios → `fisios.html`, `loop:{expr:"$f.miembros",count:3}`; save → diff sólo en fisios.html.
