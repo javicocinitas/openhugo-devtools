@@ -372,6 +372,7 @@ function locateLoopInPage(layoutsDir, pageCandidates, selector, index, rangeCall
   const dvSegs = String(selector).split(' > ').filter(s => s.includes('[data-dv='));
   for (const variant of selectorVariants(selector)) {
     const keepDv = !dvSegs.length || dvSegs.every(d => variant.split(' > ').includes(d));
+    const hits = [];
     for (const file of pageCandidates) {
       const html = htmls.get(file);
       if (!html) continue;
@@ -379,8 +380,12 @@ function locateLoopInPage(layoutsDir, pageCandidates, selector, index, rangeCall
       if (!keepDv && !callerExpr) continue;
       const found = locateInHtml(html, variant, index, { onlyInRange: true, fileRangeExpr: callerExpr, variant });
       if (found && found.rejected) continue;
-      if (found && found.node) return { file, html, found };
+      if (found && found.node) hits.push({ file, html, found });
     }
+    // v0.14.1: una misma variante que matchea dentro de bucles de VARIOS archivos sin
+    // data-dv de ancestro es AMBIGUA — no elegir el primero (podría ser el bucle malo).
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return { ambiguous: hits.map(h => h.file) };
   }
   return null;
 }
@@ -396,6 +401,7 @@ function findLoopTarget(layoutsDir, absPath, selector, index, matchCount, loopIn
   const callers = partialRangeCallers(layoutsDir, pageCandidates);
   const hit = locateLoopInPage(layoutsDir, pageCandidates, selector, index, callers);
   if (!hit) return null;
+  if (hit.ambiguous) return { loopAmbiguous: hit.ambiguous }; // varios bucles matchean la misma variante
   return {
     file: hit.file,
     html: hit.html,
@@ -877,9 +883,19 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
   // v0.14.1: pre-búsqueda de la plantilla del bucle con prioridad por especificidad del
   // selector (variante más específica primero en TODOS los archivos de la página)
   const loopPre = loopHint ? locateLoopInPage(layoutsDir, pageCandidates, cleanSelector, idx, rangeCallers) : null;
+  if (loopHint && loopPre && loopPre.ambiguous) {
+    // v0.14.1: el selector sin data-dv de ancestro matchea en varios bucles → 409, nunca "el primero"
+    const files = loopPre.ambiguous.map(f => path.relative(layoutsDir, f).split(path.sep).join('/'));
+    return sendJson(res, 409, {
+      ok: false,
+      loopAmbiguous: true,
+      files,
+      error: `El selector "${cleanSelector}" matchea dentro de varios bucles (${files.join(', ')}) y no lleva data-dv de ancestro para desempatar. Recarga la página (el inspector incluye [data-dv] en el selector) o etiqueta el contenedor del bucle con data-dv="N". Nada modificado.`
+    });
+  }
   const candidates = hasDv
     ? [absPath, ...allFiles.filter(f => f !== absPath)]
-    : (loopPre ? [loopPre.file] : pageCandidates);
+    : (loopPre && loopPre.file ? [loopPre.file] : pageCandidates);
   let loopInfo = null; // v0.14.1: { expr, index, count } cuando el guardado cae en la plantilla del bucle
 
   for (const file of candidates) {
@@ -951,7 +967,7 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       // de un bucle (onlyInRange), con la variante que ya resolvió locateLoopInPage —
       // nunca se escribe en otro elemento por posición.
       const found = loopHint
-        ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: loopPre ? loopPre.found.usedSelector : undefined })
+        ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: (loopPre && loopPre.found) ? loopPre.found.usedSelector : undefined })
         : locateInHtml(html, cleanSelector, idx);
       if (found && found.rejected) {
         // v0.13.8: dentro de {{ … }} no es HTML real → no se escribe ahí
@@ -1215,12 +1231,24 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, m
   // plantilla del bucle (inRange) antes que cualquier otro match posicional.
   const loopHint = !hasDv && Number(matchCount) > 1
     && cleanSelector && cleanSelector !== 'body' && cleanSelector !== 'html';
+  let loopAmbiguousFiles = null;
   if (loopHint) {
     const loopTarget = findLoopTarget(layoutsDir, absPath, cleanSelector, idx, Number(matchCount), loopIndex);
-    if (loopTarget) {
+    if (loopTarget && loopTarget.loopAmbiguous) {
+      loopAmbiguousFiles = loopTarget.loopAmbiguous.map(f => path.relative(layoutsDir, f).split(path.sep).join('/'));
+      if (forWrite) {
+        // nunca elegir "el primero": varios bucles matchean sin data-dv de ancestro → 409
+        return {
+          error: `El selector "${cleanSelector}" matchea dentro de varios bucles (${loopAmbiguousFiles.join(', ')}) y no lleva data-dv de ancestro para desempatar. Recarga la página (el inspector incluye [data-dv] en el selector) o etiqueta el contenedor del bucle con data-dv="N". Nada modificado.`,
+          status: 409,
+          loopAmbiguous: true,
+          files: loopAmbiguousFiles
+        };
+      }
+      // sólo lectura: se sigue con el flujo normal pero marcando la ambigüedad (el panel avisa)
+    } else if (loopTarget) {
       return { ...loopTarget, cleanSelector, fallbackGlobal: false };
-    }
-    if (forWrite) {
+    } else if (forWrite) {
       // nunca escribir en otro elemento: sin plantilla de bucle en la página → 409 claro
       return {
         error: `En el DOM hay ${matchCount} elementos con "${cleanSelector}" pero ninguna plantilla dentro de {{ range }}/{{ with }} de la página los genera. Etiqueta el contenedor con data-dv="N" o selecciona el primer elemento del bucle. Nada modificado.`,
@@ -1278,7 +1306,8 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, m
         cleanSelector,
         inRange: !!loc.inRange,
         fallbackGlobal: !pageCandidates.includes(file), // v0.13.9: el match cayó fuera de la página (sólo lecturas)
-        loopSuspected: loopHint // v0.14.1: había matchCount>1 pero el match cayó fuera de todo bucle
+        loopSuspected: loopHint && !loopAmbiguousFiles, // v0.14.1: había matchCount>1 pero el match cayó fuera de todo bucle
+        loopAmbiguous: loopAmbiguousFiles // v0.14.1: el selector matchea en varios bucles sin dv de ancestro
       };
     }
   }
@@ -1337,6 +1366,7 @@ function targetExtra(target) {
   if (target.fromTemplate) { extra.fromTemplate = true; extra.hint = target.hint; }
   if (target.needsDv) extra.needsDv = true;
   if (target.loopTemplateNotFound) extra.loopTemplateNotFound = true;
+  if (target.loopAmbiguous) { extra.loopAmbiguous = true; if (target.files) extra.files = target.files; }
   return extra;
 }
 
@@ -1510,7 +1540,8 @@ async function handleLocate(req, res, layoutsDir) {
     selector: target.usedSelector,
     fallbackGlobal: !!target.fallbackGlobal, // v0.13.9 (issue #1): el match cayó fuera de la página+sus partials
     loop: target.loop || null, // v0.14.1: { expr, index, count } si se resolvió a la plantilla del bucle
-    loopSuspected: !!target.loopSuspected // v0.14.1: matchCount>1 pero el match no está en ningún bucle
+    loopSuspected: !!target.loopSuspected, // v0.14.1: matchCount>1 pero el match no está en ningún bucle
+    loopAmbiguous: target.loopAmbiguous || null // v0.14.1: el selector matchea en varios bucles sin dv de ancestro
   });
 }
 

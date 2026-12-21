@@ -53,6 +53,20 @@ const BOTON_CTA = `{{ $b := .boton }}
 <a href="{{ $b.url | safeURL }}" class="{{ $b.clase }}">{{ $b.texto }}</a>
 `;
 
+// Segundo bucle con el MISMO tag <article>: sin data-dv de ancestro en el selector,
+// "div > article" es ambiguo entre lista.html y lista2.html.
+const LISTA2 = `<section data-dv="60" class="bg-alt">
+  <div data-dv="62" class="grid">
+    {{ range .Params.otros }}
+    <article class="item2">
+      <p>{{ . }}</p>
+    </article>
+    {{ end }}
+  </div>
+</section>
+{{/* openhugo-devtools:dv-next=63 */}}
+`;
+
 function makeProject() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devtools-loop-'));
   fs.mkdirSync(path.join(dir, 'layouts', '_default'), { recursive: true });
@@ -62,10 +76,11 @@ function makeProject() {
     '<!DOCTYPE html>\n<html>\n<body>\n<main>{{ block "main" . }}{{ end }}</main>\n</body>\n</html>\n');
   // otros.html ANTES que lista.html a propósito: el orden de partials no debe decidir
   fs.writeFileSync(path.join(dir, 'layouts', 'index.html'),
-    '{{ define "main" }}\n{{ partial "hero.html" . }}\n{{ partial "otros.html" . }}\n{{ partial "lista.html" . }}\n{{ end }}\n');
+    '{{ define "main" }}\n{{ partial "hero.html" . }}\n{{ partial "otros.html" . }}\n{{ partial "lista.html" . }}\n{{ partial "lista2.html" . }}\n{{ end }}\n');
   fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'hero.html'), HERO);
   fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'otros.html'), OTROS);
   fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'lista.html'), LISTA);
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'lista2.html'), LISTA2);
   fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'boton-cta.html'), BOTON_CTA);
   fs.writeFileSync(path.join(dir, 'content', '_index.md'), '+++\ntitle = \'Home\'\n+++\n\nHola\n');
   return dir;
@@ -114,14 +129,12 @@ test('appendToTemplateClassAttr: añade clases fijas tras class="{{ … }}" sin 
 
 /* ---------------- findLoopTarget / locateInHtml onlyInRange ---------------- */
 
-test('findLoopTarget: con varios <article> en el DOM elige el del {{ range }}, no el de otro partial', () => {
+test('findLoopTarget: sin data-dv de ancestro y dos bucles con el mismo tag → loopAmbiguous (nunca "el primero")', () => {
   const dir = makeProject();
   const layouts = path.join(dir, 'layouts');
   const t = findLoopTarget(layouts, path.join(layouts, 'index.html'), 'div > article:nth-child(2)', 0, 3, 1);
-  assert.ok(t, 'encuentra la plantilla del bucle');
-  assert.strictEqual(path.basename(t.file), 'lista.html', 'no otros.html aunque vaya antes en el índice');
-  assert.strictEqual(t.inRange, true);
-  assert.deepStrictEqual(t.loop, { expr: '.Params.items', index: 1, count: 3 });
+  assert.ok(t && t.loopAmbiguous, 'detecta la ambigüedad en vez de elegir uno');
+  assert.deepStrictEqual(t.loopAmbiguous.map(f => path.basename(f)).sort(), ['lista.html', 'lista2.html']);
 });
 
 test('findLoopTarget: partial dentro de {{ range }} (botones del hero) resuelve al partial con el expr del llamador', () => {
@@ -170,7 +183,7 @@ test('E2E /locate: item de bucle → plantilla del bucle con loop{expr,index,cou
   try {
     const r = await post(base, '/locate', {
       filePath: 'layouts/index.html',
-      selector: 'div > article:nth-child(2)',
+      selector: 'section[data-dv="30"] > div[data-dv="32"] > article:nth-child(2)',
       index: 0,
       matchCount: 3,
       loopIndex: 1
@@ -180,6 +193,17 @@ test('E2E /locate: item de bucle → plantilla del bucle con loop{expr,index,cou
     assert.strictEqual(r.body.file, 'partials/lista.html');
     assert.strictEqual(r.body.inRange, true);
     assert.deepStrictEqual(r.body.loop, { expr: '.Params.items', index: 1, count: 3 });
+
+    // sin data-dv de ancestro y dos bucles con <article> → aviso de ambigüedad (lectura)
+    const rAmb = await post(base, '/locate', {
+      filePath: 'layouts/index.html',
+      selector: 'div > article:nth-child(2)',
+      index: 0,
+      matchCount: 3,
+      loopIndex: 1
+    });
+    assert.strictEqual(rAmb.status, 200);
+    assert.ok(Array.isArray(rAmb.body.loopAmbiguous) && rAmb.body.loopAmbiguous.length === 2, 'loopAmbiguous con los dos partials');
 
     // hero: partial dentro del range
     const r2 = await post(base, '/locate', {
@@ -203,7 +227,7 @@ test('E2E /save en bucle: escribe la clase en la plantilla (sin data-dv) y afect
   try {
     const r = await post(base, '/save', {
       filePath: 'layouts/index.html',
-      selector: 'div > article:nth-child(2)',
+      selector: 'section[data-dv="30"] > div[data-dv="32"] > article:nth-child(2)',
       index: 0,
       matchCount: 3,
       loopIndex: 1,
@@ -263,13 +287,36 @@ test('E2E /save sobre class="{{ … }}" en bucle: 500 con hint; con appendToTemp
   } finally { server.close(); }
 });
 
+test('E2E /save sin data-dv de ancestro con dos bucles iguales → 409 loopAmbiguous, nada escrito', async () => {
+  const dir = makeProject();
+  const listaPath = path.join(dir, 'layouts', 'partials', 'lista.html');
+  const lista2Path = path.join(dir, 'layouts', 'partials', 'lista2.html');
+  const antes1 = fs.readFileSync(listaPath, 'utf8');
+  const antes2 = fs.readFileSync(lista2Path, 'utf8');
+  const { server, base } = await startBridge(dir);
+  try {
+    const r = await post(base, '/save', {
+      filePath: 'layouts/index.html',
+      selector: 'div > article:nth-child(2)',
+      index: 0,
+      matchCount: 3,
+      newClasses: 'bg-red-100'
+    });
+    assert.strictEqual(r.status, 409);
+    assert.strictEqual(r.body.loopAmbiguous, true);
+    assert.strictEqual(r.body.files.length, 2);
+    assert.strictEqual(fs.readFileSync(listaPath, 'utf8'), antes1);
+    assert.strictEqual(fs.readFileSync(lista2Path, 'utf8'), antes2);
+  } finally { server.close(); }
+});
+
 test('E2E /structure con matchCount>1 sirve la sección del bucle con loop en la respuesta', async () => {
   const dir = makeProject();
   const { server, base } = await startBridge(dir);
   try {
     const r = await post(base, '/structure', {
       filePath: 'layouts/index.html',
-      selector: 'div > article:nth-child(3)',
+      selector: 'section[data-dv="30"] > div[data-dv="32"] > article:nth-child(3)',
       index: 0,
       matchCount: 3,
       loopIndex: 2,

@@ -2,6 +2,15 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.14.2] - 2026-12-21 — Anti-ambigüedad entre bucles (rama `loop-plantilla`, fix sobre v0.14.1)
+
+### Corregido
+- **Si un selector sin `data-dv` de ancestro matchea dentro de varios `{{ range }}` distintos, ya no se elige "el primero"** (podía ser el bucle equivocado, p. ej. guardar la clase de la imagen de `fisios.html` en `problemas.html`): `locateLoopInPage` recolecta los hits por variante y, si una misma variante matchea en varios archivos, devuelve `loopAmbiguous`. En escritura → **409 `loopAmbiguous`** con la lista de archivos y nada modificado; en lectura, `/locate` devuelve `loopAmbiguous` y el panel muestra aviso "AMBIGUO… recarga la página" (el inspector v0.14.1+ incluye `[data-dv]` de los ancestros en el selector, que desempatan). Con `data-dv` en el selector el comportamiento no cambia: ancla al partial correcto.
+- El aviso del panel cubre también el 409 de `/save` (`loopAmbiguous` → banner en `vi-inrange`).
+
+### Tests
+- **142 en verde**: nuevo caso con dos bucles con el mismo tag (`lista.html`/`lista2.html`): sin dv → `loopAmbiguous`; con dv → el partial correcto; E2E `/save` ambiguo → 409 y archivos intactos.
+
 ## [0.14.1] - 2026-12-21 — Estilar items de un `{{ range }}` editando la plantilla del bucle (rama `loop-plantilla`)
 
 ### Añadido

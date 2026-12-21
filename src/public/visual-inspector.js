@@ -975,6 +975,10 @@
             inrangeEl.textContent = 'dentro de {{ range }}: plantilla compartida — no lleva data-dv. Textos/url/clases por instancia: ' + guessContentFile() + '. Cambiar la plantilla afecta a todos los elementos del bucle.';
             inrangeEl.style.display = '';
             loopActionsEl.style.display = '';
+          } else if (j.loopAmbiguous && j.loopAmbiguous.length) {
+            // v0.14.1: el selector matchea en varios bucles y no trae data-dv de ancestro
+            inrangeEl.textContent = `AMBIGUO: ese selector matchea dentro de varios bucles (${j.loopAmbiguous.join(', ')}) y sin data-dv de ancestro no se puede saber cuál editas. Recarga la página (el inspector nuevo incluye [data-dv] en el selector) o etiqueta el contenedor del bucle con data-dv.`;
+            inrangeEl.style.display = '';
           } else if (j.loopSuspected) {
             // v0.14.1: hay varios elementos en el DOM pero el match no cayó en ningún bucle
             inrangeEl.textContent = `Hay ${currentMatchCount} elementos con este selector en el DOM pero la plantilla no está dentro de ningún {{ range }} (cayó en ${j.file || '—'}). Etiqueta el contenedor con data-dv para editarlo sin riesgo.`;
@@ -1156,6 +1160,11 @@
           // v0.13.10 (issue #2): el 500 de class="{{ … }}" (u otros) se muestra como aviso
           // ámbar visible con el hint del puente (qué hacer: editar la variable en el .md)
           showToast('Error: ' + (result.error || 'desconocido') + (result.hint ? ' — ' + result.hint : ''), 'warn', 5000);
+          if (result.loopAmbiguous) {
+            // v0.14.1: el selector sin data-dv de ancestro es ambiguo entre varios bucles
+            inrangeEl.textContent = 'AMBIGUO: el selector matchea en varios bucles (' + (result.files || []).join(', ') + '). Nada se ha guardado. Recarga la página para que el selector lleve [data-dv] de los ancestros.';
+            inrangeEl.style.display = '';
+          }
           // v0.14.1: si estamos en un bucle y el class es plantilla, ofrecer añadir las
           // clases como fijas a la plantilla (aplican a todos los items del bucle)
           if ((currentInRange || currentLoop) && result.hint && /class="\{\{/.test(result.error || '')) {
