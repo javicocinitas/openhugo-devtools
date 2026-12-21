@@ -320,7 +320,11 @@ function locateInHtml(html, selector, index, opts) {
   const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
   const tRanges = templateRanges(html);
   let rejected = null;
-  for (const variant of selectorVariants(selector)) {
+  // v0.14.1: opts.variant fuerza una única variante (findLoopTarget itera variantes en
+  // el bucle externo para que la más específica gane en cualquier archivo antes que
+  // los recortes de padres caigan en otro partial con el mismo tag dentro de un range).
+  const variants = opts.variant ? [opts.variant] : selectorVariants(selector);
+  for (const variant of variants) {
     let $t;
     try { $t = $(variant).eq(index); } catch { continue; }
     if ($t.length > 0) {
@@ -349,32 +353,57 @@ function locateInHtml(html, selector, index, opts) {
 }
 
 /**
+ * v0.14.1 (rama loop-plantilla): busca la plantilla de un bucle en TODA la página con
+ * prioridad por especificidad del selector — primero se prueba la variante completa
+ * (con/sin nth-child colapsados) en todos los archivos, y sólo después los recortes de
+ * padres. Así un selector con data-dv de ancestros ancla al archivo correcto aunque otro
+ * partial (orden anterior) tenga el mismo tag dentro de su propio {{ range }}.
+ * Devuelve { file, html, found } o null.
+ */
+function locateLoopInPage(layoutsDir, pageCandidates, selector, index, rangeCallers) {
+  const htmls = new Map();
+  for (const file of pageCandidates) {
+    try { htmls.set(file, fs.readFileSync(file, 'utf8')); } catch { /* sin leer */ }
+  }
+  // v0.14.1: si el selector trae [data-dv=…] en algún ancestro, las variantes que tiren
+  // esos segmentos sólo se prueban en partials llamados dentro de un bucle (fileRangeExpr):
+  // ahí el tag vive en otro archivo y no puede anclarse por el dv del llamador, pero sí
+  // vale recortar (caso boton-cta.html dentro de {{ range $hero.botones }}).
+  const dvSegs = String(selector).split(' > ').filter(s => s.includes('[data-dv='));
+  for (const variant of selectorVariants(selector)) {
+    const keepDv = !dvSegs.length || dvSegs.every(d => variant.split(' > ').includes(d));
+    for (const file of pageCandidates) {
+      const html = htmls.get(file);
+      if (!html) continue;
+      const callerExpr = rangeCallers.get(file) || null;
+      if (!keepDv && !callerExpr) continue;
+      const found = locateInHtml(html, variant, index, { onlyInRange: true, fileRangeExpr: callerExpr, variant });
+      if (found && found.rejected) continue;
+      if (found && found.node) return { file, html, found };
+    }
+  }
+  return null;
+}
+
+/**
  * v0.14.1 (rama loop-plantilla): localiza la PLANTILLA de un bucle — el match del
- * selector (con los :nth-child>1 colapsados por selectorVariants) que quede dentro de
- * un {{ range }}/{{ with }} de la página, o en un partial invocado dentro de uno.
- * Devuelve { file, html, node, usedSelector, inRange:true, loop:{ expr, index, count } }
- * o null si no hay ninguna plantilla de bucle que genere esos elementos.
+ * selector que quede dentro de un {{ range }}/{{ with }} de la página, o en un partial
+ * invocado dentro de uno. Devuelve { file, html, node, usedSelector, inRange:true,
+ * loop:{ expr, index, count } } o null si no hay ninguna plantilla de bucle.
  */
 function findLoopTarget(layoutsDir, absPath, selector, index, matchCount, loopIndex) {
   const pageCandidates = pageLayoutCandidates(layoutsDir, absPath);
   const callers = partialRangeCallers(layoutsDir, pageCandidates);
-  for (const file of pageCandidates) {
-    let html;
-    try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    const found = locateInHtml(html, selector, index, { onlyInRange: true, fileRangeExpr: callers.get(file) || null });
-    if (found && found.rejected) continue;
-    if (found && found.node) {
-      return {
-        file,
-        html,
-        node: found.node,
-        usedSelector: found.usedSelector,
-        inRange: true,
-        loop: { expr: found.loopExpr, index: Number.isInteger(loopIndex) ? loopIndex : index, count: matchCount }
-      };
-    }
-  }
-  return null;
+  const hit = locateLoopInPage(layoutsDir, pageCandidates, selector, index, callers);
+  if (!hit) return null;
+  return {
+    file: hit.file,
+    html: hit.html,
+    node: hit.found.node,
+    usedSelector: hit.found.usedSelector,
+    inRange: true,
+    loop: { expr: hit.found.loopExpr, index: Number.isInteger(loopIndex) ? loopIndex : index, count: matchCount }
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -842,12 +871,15 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
   //    Con dv se sigue buscando en todo layouts/** (locate por dv, sin fallback a selector).
   const allFiles = listLayoutFiles(layoutsDir);
   const pageCandidates = hasDv ? [absPath] : pageLayoutCandidates(layoutsDir, absPath);
-  const candidates = hasDv
-    ? [absPath, ...allFiles.filter(f => f !== absPath)]
-    : pageCandidates;
   let sawTemplate = null; // v0.13.8 (issue #5): match sólo dentro de {{ … }} (assets vía partial)
   // v0.14.1: partials llamados dentro de un {{ range }} heredan inRange (caso boton-cta en el hero)
   const rangeCallers = loopHint ? partialRangeCallers(layoutsDir, pageCandidates) : null;
+  // v0.14.1: pre-búsqueda de la plantilla del bucle con prioridad por especificidad del
+  // selector (variante más específica primero en TODOS los archivos de la página)
+  const loopPre = loopHint ? locateLoopInPage(layoutsDir, pageCandidates, cleanSelector, idx, rangeCallers) : null;
+  const candidates = hasDv
+    ? [absPath, ...allFiles.filter(f => f !== absPath)]
+    : (loopPre ? [loopPre.file] : pageCandidates);
   let loopInfo = null; // v0.14.1: { expr, index, count } cuando el guardado cae en la plantilla del bucle
 
   for (const file of candidates) {
@@ -916,9 +948,10 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       }
     } else {
       // v0.14.1: con loopHint (matchCount>1 en el DOM) sólo se acepta el match dentro
-      // de un bucle (onlyInRange) — nunca se escribe en otro elemento por posición.
+      // de un bucle (onlyInRange), con la variante que ya resolvió locateLoopInPage —
+      // nunca se escribe en otro elemento por posición.
       const found = loopHint
-        ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null })
+        ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: loopPre ? loopPre.found.usedSelector : undefined })
         : locateInHtml(html, cleanSelector, idx);
       if (found && found.rejected) {
         // v0.13.8: dentro de {{ … }} no es HTML real → no se escribe ahí
@@ -2320,6 +2353,7 @@ module.exports = {
   partialRangeCallers, // v0.14.1
   appendToTemplateClassAttr, // v0.14.1
   findLoopTarget, // v0.14.1
+  locateLoopInPage, // v0.14.1
   locateByDvId,
   locateByDvInFile,
   templateRanges,

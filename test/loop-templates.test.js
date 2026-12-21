@@ -134,6 +134,18 @@ test('findLoopTarget: partial dentro de {{ range }} (botones del hero) resuelve 
   assert.strictEqual(t.loop.count, 2);
 });
 
+test('findLoopTarget: selector con data-dv de ancestros ancla al partial correcto aunque otro tenga el mismo tag en su propio range', () => {
+  const dir = makeProject();
+  const layouts = path.join(dir, 'layouts');
+  const idx = path.join(layouts, 'index.html');
+  // dv de LISTA: gana lista.html aunque OTROS vaya antes en el índice y tenga <article>
+  const t = findLoopTarget(layouts, idx, 'section[data-dv="30"] > div[data-dv="32"] > article:nth-child(2)', 0, 3, 1);
+  assert.ok(t && path.basename(t.file) === 'lista.html');
+  assert.strictEqual(t.loop.expr, '.Params.items');
+  // dv de OTROS (fuera de range) con matchCount>1: los recortes que tiran el dv no valen → null
+  assert.strictEqual(findLoopTarget(layouts, idx, 'section[data-dv="50"] > div[data-dv="52"] > article:nth-child(2)', 0, 3, 1), null);
+});
+
 test('findLoopTarget: sin plantilla de bucle devuelve null (el llamador decide el 409)', () => {
   const dir = makeProject();
   const layouts = path.join(dir, 'layouts');
