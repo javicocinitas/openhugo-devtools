@@ -1,0 +1,276 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const {
+  createBridge,
+  enclosingRangeExpr,
+  partialRangeCallers,
+  appendToTemplateClassAttr,
+  findLoopTarget,
+  locateInHtml
+} = require('../src/bridge.js');
+
+/* ---------------- fixtures ---------------- */
+
+const HERO = `{{ $hero := .Params.hero }}
+<section data-dv="10" class="overflow-hidden">
+  <div data-dv="11" class="caja">
+    <div data-dv="16" class="flex gap-3">
+      {{ range $hero.botones }}
+      {{ partial "boton-cta.html" (dict "boton" .) }}
+      {{ end }}
+    </div>
+  </div>
+</section>
+{{/* openhugo-devtools:dv-next=21 */}}
+`;
+
+// Mismo tag (<article>) dentro y fuera de un bucle: el locate con matchCount>1
+// debe elegir SIEMPRE el del {{ range }} (lista.html), nunca el de otros.html.
+const OTROS = `<section data-dv="50">
+  <div data-dv="52">
+    <article class="otro">único</article>
+  </div>
+</section>
+{{/* openhugo-devtools:dv-next=53 */}}
+`;
+
+const LISTA = `<section data-dv="30" class="bg-surface">
+  <div data-dv="32" class="grid">
+    {{ range .Params.items }}
+    <article class="item">
+      <p>{{ . }}</p>
+    </article>
+    {{ end }}
+  </div>
+</section>
+{{/* openhugo-devtools:dv-next=33 */}}
+`;
+
+const BOTON_CTA = `{{ $b := .boton }}
+<a href="{{ $b.url | safeURL }}" class="{{ $b.clase }}">{{ $b.texto }}</a>
+`;
+
+function makeProject() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devtools-loop-'));
+  fs.mkdirSync(path.join(dir, 'layouts', '_default'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'layouts', 'partials'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'content'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'layouts', '_default', 'baseof.html'),
+    '<!DOCTYPE html>\n<html>\n<body>\n<main>{{ block "main" . }}{{ end }}</main>\n</body>\n</html>\n');
+  // otros.html ANTES que lista.html a propósito: el orden de partials no debe decidir
+  fs.writeFileSync(path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ partial "hero.html" . }}\n{{ partial "otros.html" . }}\n{{ partial "lista.html" . }}\n{{ end }}\n');
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'hero.html'), HERO);
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'otros.html'), OTROS);
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'lista.html'), LISTA);
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'boton-cta.html'), BOTON_CTA);
+  fs.writeFileSync(path.join(dir, 'content', '_index.md'), '+++\ntitle = \'Home\'\n+++\n\nHola\n');
+  return dir;
+}
+
+async function startBridge(dir) {
+  const server = await createBridge({ layoutsDir: path.join(dir, 'layouts'), port: 0, host: '127.0.0.1' });
+  return { server, base: `http://127.0.0.1:${server.address().port}` };
+}
+async function post(base, ep, payload) {
+  const res = await fetch(base + ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  return { status: res.status, body: await res.json() };
+}
+
+/* ---------------- enclosingRangeExpr ---------------- */
+
+test('enclosingRangeExpr: expr del range/with más interno abierto en el offset', () => {
+  assert.strictEqual(enclosingRangeExpr(LISTA, LISTA.indexOf('<article')), '.Params.items');
+  assert.strictEqual(enclosingRangeExpr(LISTA, LISTA.indexOf('<section')), null);
+  const nested = '{{ range .a }}\n{{ range .b }}\n<p>x</p>\n{{ end }}\n{{ end }}';
+  assert.strictEqual(enclosingRangeExpr(nested, nested.indexOf('<p>')), '.b');
+  assert.strictEqual(enclosingRangeExpr(HERO, HERO.indexOf('{{ partial "boton-cta.html"')), '$hero.botones');
+});
+
+/* ---------------- partialRangeCallers ---------------- */
+
+test('partialRangeCallers: un partial llamado dentro de {{ range }} hereda el expr del bucle', () => {
+  const dir = makeProject();
+  const layouts = path.join(dir, 'layouts');
+  const { pageLayoutCandidates } = require('../src/bridge.js');
+  const candidates = pageLayoutCandidates(layouts, path.join(layouts, 'index.html'));
+  const map = partialRangeCallers(layouts, candidates);
+  const cta = path.join(layouts, 'partials', 'boton-cta.html');
+  assert.strictEqual(map.get(cta), '$hero.botones');
+  assert.strictEqual(map.get(path.join(layouts, 'partials', 'hero.html')), undefined, 'hero no es llamado dentro de un range');
+});
+
+/* ---------------- appendToTemplateClassAttr ---------------- */
+
+test('appendToTemplateClassAttr: añade clases fijas tras class="{{ … }}" sin tocar las llaves', () => {
+  assert.strictEqual(appendToTemplateClassAttr('class="{{ $b.clase }}"', 'px-4 py-2'), 'class="{{ $b.clase }} px-4 py-2"');
+  assert.strictEqual(appendToTemplateClassAttr("class='{{ .x }}'", 'mt-2'), "class='{{ .x }} mt-2'");
+  assert.strictEqual(appendToTemplateClassAttr('class="{{ $b.clase }}"', ''), null);
+  assert.strictEqual(appendToTemplateClassAttr('class="fija"', 'px-4'), null, 'class sin plantilla no se toca aquí');
+});
+
+/* ---------------- findLoopTarget / locateInHtml onlyInRange ---------------- */
+
+test('findLoopTarget: con varios <article> en el DOM elige el del {{ range }}, no el de otro partial', () => {
+  const dir = makeProject();
+  const layouts = path.join(dir, 'layouts');
+  const t = findLoopTarget(layouts, path.join(layouts, 'index.html'), 'div > article:nth-child(2)', 0, 3, 1);
+  assert.ok(t, 'encuentra la plantilla del bucle');
+  assert.strictEqual(path.basename(t.file), 'lista.html', 'no otros.html aunque vaya antes en el índice');
+  assert.strictEqual(t.inRange, true);
+  assert.deepStrictEqual(t.loop, { expr: '.Params.items', index: 1, count: 3 });
+});
+
+test('findLoopTarget: partial dentro de {{ range }} (botones del hero) resuelve al partial con el expr del llamador', () => {
+  const dir = makeProject();
+  const layouts = path.join(dir, 'layouts');
+  const t = findLoopTarget(layouts, path.join(layouts, 'index.html'), 'div[data-dv="16"] > a:nth-child(2)', 0, 2, 1);
+  assert.ok(t, 'encuentra el <a> del partial llamado en el range');
+  assert.strictEqual(path.basename(t.file), 'boton-cta.html');
+  assert.strictEqual(t.loop.expr, '$hero.botones');
+  assert.strictEqual(t.loop.count, 2);
+});
+
+test('findLoopTarget: sin plantilla de bucle devuelve null (el llamador decide el 409)', () => {
+  const dir = makeProject();
+  const layouts = path.join(dir, 'layouts');
+  // no hay ningún <h1> dentro de un {{ range }} en el proyecto fixture
+  assert.strictEqual(findLoopTarget(layouts, path.join(layouts, 'index.html'), 'h1:nth-child(2)', 0, 4, 1), null);
+});
+
+test('locateInHtml onlyInRange: descarta matches fuera de {{ range }} aunque existan', () => {
+  const found = locateInHtml(OTROS, 'div > article', 0, { onlyInRange: true });
+  assert.strictEqual(found, null, 'article fuera de range no vale con onlyInRange');
+  const ok = locateInHtml(LISTA, 'div > article:nth-child(2)', 0, { onlyInRange: true });
+  assert.ok(ok && ok.node, 'el del range sí vale');
+  assert.strictEqual(ok.inRange, true);
+  assert.strictEqual(ok.loopExpr, '.Params.items');
+});
+
+/* ---------------- E2E sobre el puente ---------------- */
+
+test('E2E /locate: item de bucle → plantilla del bucle con loop{expr,index,count}', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  try {
+    const r = await post(base, '/locate', {
+      filePath: 'layouts/index.html',
+      selector: 'div > article:nth-child(2)',
+      index: 0,
+      matchCount: 3,
+      loopIndex: 1
+    });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.ok, true);
+    assert.strictEqual(r.body.file, 'partials/lista.html');
+    assert.strictEqual(r.body.inRange, true);
+    assert.deepStrictEqual(r.body.loop, { expr: '.Params.items', index: 1, count: 3 });
+
+    // hero: partial dentro del range
+    const r2 = await post(base, '/locate', {
+      filePath: 'layouts/index.html',
+      selector: 'div[data-dv="16"] > a:nth-child(2)',
+      index: 0,
+      matchCount: 2,
+      loopIndex: 1
+    });
+    assert.strictEqual(r2.body.file, 'partials/boton-cta.html');
+    assert.strictEqual(r2.body.loop.expr, '$hero.botones');
+  } finally { server.close(); }
+});
+
+test('E2E /save en bucle: escribe la clase en la plantilla (sin data-dv) y afecta a todos; otro partial intacto', async () => {
+  const dir = makeProject();
+  const listaPath = path.join(dir, 'layouts', 'partials', 'lista.html');
+  const otrosPath = path.join(dir, 'layouts', 'partials', 'otros.html');
+  const antesOtros = fs.readFileSync(otrosPath, 'utf8');
+  const { server, base } = await startBridge(dir);
+  try {
+    const r = await post(base, '/save', {
+      filePath: 'layouts/index.html',
+      selector: 'div > article:nth-child(2)',
+      index: 0,
+      matchCount: 3,
+      loopIndex: 1,
+      newClasses: 'item bg-red-100'
+    });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.strictEqual(r.body.file, 'partials/lista.html');
+    assert.strictEqual(r.body.inRange, true);
+    assert.strictEqual(r.body.assignedDv, null, 'dentro del bucle nunca se asigna data-dv');
+    assert.deepStrictEqual(r.body.loop, { expr: '.Params.items', index: 1, count: 3 });
+    const despues = fs.readFileSync(listaPath, 'utf8');
+    assert.ok(despues.includes('<article class="item bg-red-100">'), 'la clase quedó en la plantilla del range');
+    assert.ok(!despues.includes('<article data-dv'), 'el article del range no recibe data-dv');
+    assert.strictEqual(fs.readFileSync(otrosPath, 'utf8'), antesOtros, 'otros.html intacto');
+  } finally { server.close(); }
+});
+
+test('E2E /save con matchCount>1 pero sin plantilla de bucle → 409 loopTemplateNotFound, nada escrito', async () => {
+  const dir = makeProject();
+  const otrosPath = path.join(dir, 'layouts', 'partials', 'otros.html');
+  const listaPath = path.join(dir, 'layouts', 'partials', 'lista.html');
+  const antesOtros = fs.readFileSync(otrosPath, 'utf8');
+  const antesLista = fs.readFileSync(listaPath, 'utf8');
+  const { server, base } = await startBridge(dir);
+  try {
+    const r = await post(base, '/save', {
+      filePath: 'layouts/index.html',
+      selector: 'h1:nth-child(2)', // no existe dentro de ningún {{ range }} del fixture
+      index: 0,
+      matchCount: 3,
+      newClasses: 'bg-red-100'
+    });
+    assert.strictEqual(r.status, 409);
+    assert.strictEqual(r.body.loopTemplateNotFound, true);
+    assert.strictEqual(fs.readFileSync(otrosPath, 'utf8'), antesOtros, 'otros.html intacto');
+    assert.strictEqual(fs.readFileSync(listaPath, 'utf8'), antesLista, 'lista.html intacto');
+  } finally { server.close(); }
+});
+
+test('E2E /save sobre class="{{ … }}" en bucle: 500 con hint; con appendToTemplateClass añade clases fijas a la plantilla', async () => {
+  const dir = makeProject();
+  const ctaPath = path.join(dir, 'layouts', 'partials', 'boton-cta.html');
+  const { server, base } = await startBridge(dir);
+  try {
+    const sel = { filePath: 'layouts/index.html', selector: 'div[data-dv="16"] > a:nth-child(2)', index: 0, matchCount: 2, loopIndex: 1 };
+    const r1 = await post(base, '/save', { ...sel, newClasses: 'w-full' });
+    assert.strictEqual(r1.status, 500, 'sin appendToTemplateClass sigue el 500 con hint');
+    assert.ok(r1.body.hint);
+
+    const r2 = await post(base, '/save', { ...sel, newClasses: 'w-full', appendToTemplateClass: true });
+    assert.strictEqual(r2.status, 200, JSON.stringify(r2.body));
+    assert.strictEqual(r2.body.appendedToTemplateClass, true);
+    assert.strictEqual(r2.body.file, 'partials/boton-cta.html');
+    assert.deepStrictEqual(r2.body.loop, { expr: '$hero.botones', index: 1, count: 2 });
+    const despues = fs.readFileSync(ctaPath, 'utf8');
+    assert.ok(despues.includes('class="{{ $b.clase }} w-full"'), 'clases fijas tras la plantilla, llaves intactas');
+  } finally { server.close(); }
+});
+
+test('E2E /structure con matchCount>1 sirve la sección del bucle con loop en la respuesta', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  try {
+    const r = await post(base, '/structure', {
+      filePath: 'layouts/index.html',
+      selector: 'div > article:nth-child(3)',
+      index: 0,
+      matchCount: 3,
+      loopIndex: 2,
+      format: 'html',
+      classes: false
+    });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.strictEqual(r.body.file, 'partials/lista.html');
+    assert.strictEqual(r.body.inRange, true);
+    assert.deepStrictEqual(r.body.loop, { expr: '.Params.items', index: 2, count: 3 });
+    // la sección raíz es el propio <article> dentro del bucle (findSectionRoot no cruza
+    // bloques {{ }}): la vista HTML plano muestra el article editable con su {{ . }}
+    assert.ok(r.body.htmlView.includes('<article'), 'la vista muestra el article del bucle');
+    assert.ok(r.body.htmlView.includes('{{ . }}'), 'el {{ . }} del item se conserva como texto plano');
+  } finally { server.close(); }
+});

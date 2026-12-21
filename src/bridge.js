@@ -2,13 +2,17 @@
  * bridge.js — openhugo-devtools
  *
  * Puente local entre el Inspector Visual y los archivos de Hugo.
- * Endpoints: POST /save          { filePath, selector, index, newClasses, matchCount?, dv? }
+ * Endpoints: POST /save          { filePath, selector, index, newClasses, matchCount?, dv?, appendToTemplateClass? }
+ *            v0.14.1 (loop-plantilla): matchCount>1 ⇒ se guarda en la plantilla del {{ range }}
+ *            (respuesta trae loop:{expr,index,count}); appendToTemplateClass=true añade clases
+ *            fijas junto a class="{{ … }}" (aplican a todo el bucle).
  *                                  → si el elemento no tiene data-dv (y no está en {{ range }}),
  *                                    se le fija automáticamente al guardar (assignedDv en la respuesta)
  *            POST /assign-id     { filePath, selector, index, dv? } → fija data-dv="N" en el layout
  *                                  (endpoint manual; el panel ya no lo usa: el dv se fija solo al guardar)
- *            POST /locate        { filePath, selector, index, dv? } → { file, inRange, … } (sólo lectura;
- *                                  inRange=true si el elemento está dentro de {{ range }}/{{ if }}/{{ with }})
+ *            POST /locate        { filePath, selector, index, dv?, matchCount? } → { file, inRange, loop?, … } (sólo lectura;
+ *                                  inRange=true si el elemento está dentro de {{ range }}/{{ if }}/{{ with }};
+ *                                  v0.14.1: loop={expr,index,count} si matchCount>1 y se resolvió a la plantilla del bucle)
  *            POST /delete        { filePath, selector, index, dv? }
  *            POST /insert-html   { filePath, selector, index, html, position?, dv? }
  *            POST /save-markdown { filePath, markdown }   (sólo .md dentro de content/, valida frontmatter)
@@ -253,20 +257,26 @@ function countClassUsage(layoutsDir, name, override) {
  * luego todo nth-child → (1).
  */
 function selectorVariants(selector) {
-  const variants = [selector];
+  // Bases por tratamiento de los :nth-child (v0.14.1: también se recortan padres de
+  // CADA base, no sólo del original — si no, "div > a:nth-child(2)" nunca prueba "a").
+  const bases = [selector];
   const noBigNth = selector.replace(/:nth-child\(([2-9]\d*)\)/g, '');
-  if (noBigNth !== selector) variants.push(noBigNth);
+  if (noBigNth !== selector) bases.push(noBigNth);
   const allFirst = selector.replace(/:nth-child\(\d+\)/g, ':nth-child(1)');
-  if (allFirst !== selector && !variants.includes(allFirst)) variants.push(allFirst);
+  if (allFirst !== selector && !bases.includes(allFirst)) bases.push(allFirst);
   const noNth = selector.replace(/:nth-child\(\d+\)/g, '');
-  if (!variants.includes(noNth)) variants.push(noNth);
-  // El camino puede cruzar archivos (main/partials en baseof.html, contenido en la
-  // página): probar también recortando padres por la izquierda ("div > section > div"
-  // → "section > div" → "div"), de más específico a menos.
-  const parts = selector.split(' > ');
-  for (let i = 1; i < parts.length; i++) {
-    const v = parts.slice(i).join(' > ');
-    if (!variants.includes(v)) variants.push(v);
+  if (!bases.includes(noNth)) bases.push(noNth);
+  const variants = [];
+  for (const base of bases) {
+    if (!variants.includes(base)) variants.push(base);
+    // El camino puede cruzar archivos (main/partials en baseof.html, contenido en la
+    // página): probar también recortando padres por la izquierda ("div > section > div"
+    // → "section > div" → "div"), de más específico a menos.
+    const parts = base.split(' > ');
+    for (let i = 1; i < parts.length; i++) {
+      const v = parts.slice(i).join(' > ');
+      if (!variants.includes(v)) variants.push(v);
+    }
   }
   return variants;
 }
@@ -299,8 +309,14 @@ const offsetInRanges = (ranges, off) => ranges.some(([a, b]) => off >= a && off 
 
 const FROM_TEMPLATE_HINT = 'El nodo no está escrito literalmente en el layout (viene de una plantilla {{ … }}, p. ej. un <svg> servido desde assets/ vía partial con resources.Get). Edita el asset a mano (assets/icons/….svg) o selecciona el contenedor con data-dv (el svg hereda tamaño/color por currentColor).';
 
-/** Localiza el nodo en un HTML dado probando variantes del selector. */
-function locateInHtml(html, selector, index) {
+/**
+ * Localiza el nodo en un HTML dado probando variantes del selector.
+ * opts.onlyInRange (v0.14.1): sólo acepta matches dentro de {{ range }}/{{ if }}/{{ with }}
+ * (isInRange) o en un archivo cuyo llamador está en un bucle (opts.fileRangeExpr, partial
+ * invocado dentro de {{ range }}). Devuelve además inRangeEffective y loopExpr.
+ */
+function locateInHtml(html, selector, index, opts) {
+  opts = opts || {};
   const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
   const tRanges = templateRanges(html);
   let rejected = null;
@@ -316,11 +332,49 @@ function locateInHtml(html, selector, index) {
           if (!rejected) rejected = { usedSelector: variant };
           continue;
         }
-        return { node, usedSelector: variant };
+        const inRange = isInRange(html, off);
+        const inRangeEffective = inRange || !!opts.fileRangeExpr;
+        if (opts.onlyInRange && !inRangeEffective) continue; // v0.14.1: se busca la plantilla del bucle
+        return {
+          node,
+          usedSelector: variant,
+          inRange,
+          inRangeEffective,
+          loopExpr: enclosingRangeExpr(html, off) || opts.fileRangeExpr || null
+        };
       }
     }
   }
   return rejected ? { rejected: true, usedSelector: rejected.usedSelector } : null;
+}
+
+/**
+ * v0.14.1 (rama loop-plantilla): localiza la PLANTILLA de un bucle — el match del
+ * selector (con los :nth-child>1 colapsados por selectorVariants) que quede dentro de
+ * un {{ range }}/{{ with }} de la página, o en un partial invocado dentro de uno.
+ * Devuelve { file, html, node, usedSelector, inRange:true, loop:{ expr, index, count } }
+ * o null si no hay ninguna plantilla de bucle que genere esos elementos.
+ */
+function findLoopTarget(layoutsDir, absPath, selector, index, matchCount, loopIndex) {
+  const pageCandidates = pageLayoutCandidates(layoutsDir, absPath);
+  const callers = partialRangeCallers(layoutsDir, pageCandidates);
+  for (const file of pageCandidates) {
+    let html;
+    try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const found = locateInHtml(html, selector, index, { onlyInRange: true, fileRangeExpr: callers.get(file) || null });
+    if (found && found.rejected) continue;
+    if (found && found.node) {
+      return {
+        file,
+        html,
+        node: found.node,
+        usedSelector: found.usedSelector,
+        inRange: true,
+        loop: { expr: found.loopExpr, index: Number.isInteger(loopIndex) ? loopIndex : index, count: matchCount }
+      };
+    }
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -412,6 +466,69 @@ function isInRange(html, startOffset) {
   const openers = (prefix.match(/\{\{-?\s*(range|if|with)\b/g) || []).length;
   const closers = (prefix.match(/\{\{-?\s*end\s*-?\}\}/g) || []).length;
   return openers > closers;
+}
+
+/**
+ * v0.14.1 (rama loop-plantilla): expresión del {{ range … }}/{{ with … }} más interno
+ * que envuelve a `offset` (null si no hay ninguno abierto). Sirve para etiquetar la
+ * plantilla compartida de un bucle (p. ej. "$hero.botones" de {{ range $hero.botones }}).
+ */
+function enclosingRangeExpr(html, offset) {
+  const re = /\{\{-?\s*(range|with|if|block|define)\b([\s\S]*?)-?\}\}|\{\{-?\s*end\s*-?\}\}/g;
+  const stack = [];
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    if (m.index >= offset) break;
+    if (m[1]) stack.push({ kw: m[1], expr: (m[2] || '').trim() });
+    else stack.pop();
+  }
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (stack[i].kw === 'range' || stack[i].kw === 'with') return stack[i].expr;
+  }
+  return null;
+}
+
+/**
+ * v0.14.1: mapa partial → expr del {{ range }}/{{ with }} que lo invoca. Un partial
+ * llamado dentro de un bucle (p. ej. boton-cta.html dentro de {{ range $hero.botones }})
+ * hereda "inRange": sus nodos se repiten en el DOM aunque dentro del partial no haya
+ * ningún bloque abierto.
+ */
+function partialRangeCallers(layoutsDir, candidateFiles) {
+  const map = new Map();
+  const re = /\{\{-?\s*(?:partial|partialCached|template)\s+"([^"]+)"/g;
+  for (const f of candidateFiles) {
+    let html;
+    try { html = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    let m;
+    re.lastIndex = 0;
+    while ((m = re.exec(html)) !== null) {
+      const expr = enclosingRangeExpr(html, m.index);
+      if (!expr) continue;
+      let rel = m[1].endsWith('.html') ? m[1] : m[1] + '.html';
+      const p = path.resolve(layoutsDir, 'partials', rel);
+      const relToRoot = path.relative(layoutsDir, p);
+      if (relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) continue; // anti-traversal
+      if (!map.has(p)) map.set(p, expr);
+    }
+  }
+  return map;
+}
+
+/**
+ * v0.14.1 (rama loop-plantilla): añade clases FIJAS a un atributo class que es plantilla
+ * Hugo: class="{{ $b.clase }}" + "px-4" → class="{{ $b.clase }} px-4". Las llaves no
+ * se tocan (la guarda de plantillas cuenta {{ intacto). Devuelve el atributo nuevo o
+ * null si no se puede.
+ */
+function appendToTemplateClassAttr(origAttrText, extraClasses) {
+  const m = String(origAttrText || '').match(/^(\s*class\s*=\s*)(["'])([\s\S]*)\2\s*$/);
+  if (!m) return null;
+  if (!m[3].includes('{{')) return null; // sólo sirve para class con plantilla Hugo
+  const extra = String(extraClasses || '').replace(/"/g, '&quot;').trim();
+  if (!extra) return null;
+  const sep = m[3].trim() ? ' ' : '';
+  return m[1] + m[2] + m[3] + sep + extra + m[2];
 }
 
 /** Localiza el binario `hugo` en el PATH (o null). */
@@ -670,6 +787,12 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
   const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
   const idx = Number.isInteger(index) ? index : 0;
   const matchCount = Number(body.matchCount || 1);
+  // v0.14.1 (rama loop-plantilla): matchCount>1 en el DOM ⇒ el código está en un bucle;
+  // se busca la plantilla del {{ range }} y NUNCA se escribe en otro elemento.
+  const loopHint = !hasDv && matchCount > 1;
+  // v0.14.1: appendToTemplateClass=true permite añadir clases FIJAS junto a class="{{ … }}"
+  // (p. ej. class="{{ $b.clase }}" → class="{{ $b.clase }} px-4"): aplican a todo el bucle.
+  const appendTpl = body.appendToTemplateClass === true;
 
   if (!filePath || (!hasDv && typeof selector !== 'string') || typeof newClasses !== 'string') {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector), newClasses' });
@@ -702,6 +825,18 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
   // Los comentarios Hugo {{/* */}} no cuentan como plantillas (el marcador dv-next los usa)
   const countTemplates = (s) => (stripHugoComments(s).match(/\{\{/g) || []).length;
 
+  // v0.14.1: si el class del nodo es plantilla {{ … }} y appendTpl=true, se añaden las
+  // clases FIJAS tras la plantilla (class="{{ $b.clase }} px-4") en vez de abortar; las
+  // llaves no se tocan, así que la guarda de plantillas pasa intacta.
+  const effectiveClassAttr = (html, node) => {
+    const guard = classTemplateGuard(html, node); // v0.13.10 (issue #2)
+    if (!guard) return { attr: classAttr, guard: null, appended: false };
+    if (!appendTpl) return { attr: null, guard };
+    const app = appendToTemplateClassAttr(classAttrText(html, node), layoutClasses);
+    if (!app) return { attr: null, guard };
+    return { attr: app, guard: null, appended: true };
+  };
+
   // 1) v0.13.9 (issue #1): sin dv, la ESCRITURA busca sólo en la página (layout pedido +
   //    sus partials + baseof); si el match sólo existe fuera → 409 needsDv (abajo).
   //    Con dv se sigue buscando en todo layouts/** (locate por dv, sin fallback a selector).
@@ -711,6 +846,9 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
     ? [absPath, ...allFiles.filter(f => f !== absPath)]
     : pageCandidates;
   let sawTemplate = null; // v0.13.8 (issue #5): match sólo dentro de {{ … }} (assets vía partial)
+  // v0.14.1: partials llamados dentro de un {{ range }} heredan inRange (caso boton-cta en el hero)
+  const rangeCallers = loopHint ? partialRangeCallers(layoutsDir, pageCandidates) : null;
+  let loopInfo = null; // v0.14.1: { expr, index, count } cuando el guardado cae en la plantilla del bucle
 
   for (const file of candidates) {
     let html;
@@ -721,6 +859,7 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
     let usedDv = null;
     let inRange = false;
     let assignedDv = null; // data-dv fijado automáticamente al guardar (v0.10.0)
+    let appendedToTemplateClass = false; // v0.14.1
 
     if (hasDv) {
       // Con dv NUNCA se hace fallback al selector: una ref obsoleta debe dar 404,
@@ -745,9 +884,10 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         output = spliceRootTag(html, loc.rootTag, classAttr);
         usedSelector = loc.rootTag;
       } else {
-        const guard = classTemplateGuard(html, loc.node); // v0.13.10 (issue #2)
-        if (guard) return sendJson(res, 500, { ok: false, ...guard });
-        output = spliceClassAttr(html, loc.node, classAttr);
+        const eff = effectiveClassAttr(html, loc.node); // v0.13.10 (issue #2) + v0.14.1 appendToTemplateClass
+        if (eff.guard) return sendJson(res, 500, { ok: false, ...eff.guard });
+        if (eff.appended) appendedToTemplateClass = true;
+        output = spliceClassAttr(html, loc.node, eff.attr);
       }
     } else if (cleanSelector === 'body' || cleanSelector === 'html') {
       output = spliceRootTag(html, cleanSelector, classAttr);
@@ -775,7 +915,11 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         }
       }
     } else {
-      const found = locateInHtml(html, cleanSelector, idx);
+      // v0.14.1: con loopHint (matchCount>1 en el DOM) sólo se acepta el match dentro
+      // de un bucle (onlyInRange) — nunca se escribe en otro elemento por posición.
+      const found = loopHint
+        ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null })
+        : locateInHtml(html, cleanSelector, idx);
       if (found && found.rejected) {
         // v0.13.8: dentro de {{ … }} no es HTML real → no se escribe ahí
         if (!sawTemplate) sawTemplate = { file, usedSelector: found.usedSelector };
@@ -784,15 +928,17 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       if (found) {
         const loc = found.node.sourceCodeLocation;
         const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
-        inRange = isInRange(html, startOffset);
+        inRange = loopHint ? !!found.inRangeEffective : isInRange(html, startOffset);
+        if (loopHint) loopInfo = { expr: found.loopExpr, index: Number.isInteger(body.loopIndex) ? body.loopIndex : idx, count: matchCount };
         usedSelector = found.usedSelector;
-        const guard = classTemplateGuard(html, found.node); // v0.13.10 (issue #2): class="{{ … }}" → 500 con hint
-        if (guard) return sendJson(res, 500, { ok: false, ...guard });
+        const eff = effectiveClassAttr(html, found.node); // v0.13.10 (issue #2) + v0.14.1 appendToTemplateClass
+        if (eff.guard) return sendJson(res, 500, { ok: false, ...eff.guard });
+        if (eff.appended) appendedToTemplateClass = true;
         const existingDv = found.node.attribs && found.node.attribs[DV_ATTR];
         if (existingDv) {
           // Ya tenía data-dv en el layout (el payload no lo traía): sólo class
           usedDv = existingDv;
-          output = spliceClassAttr(html, found.node, classAttr);
+          output = spliceClassAttr(html, found.node, eff.attr);
         } else if (!inRange) {
           // Sin data-dv y fuera de plantilla compartida: al guardar se fija solo,
           // en la misma escritura que las clases (splice compuesto + marcador).
@@ -804,7 +950,7 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
             });
           }
           const chosen = nextDvIdGlobal(layoutsDir); // v0.13.9 (issue #1): unicidad global en layouts/**
-          output = spliceDvAndClassAttr(html, found.node, chosen, classAttr);
+          output = spliceDvAndClassAttr(html, found.node, chosen, eff.attr);
           if (output === null) continue;
           output = withDvNextMarkerAtLeast(output, chosen);
           usedDv = chosen;
@@ -812,7 +958,7 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         } else {
           // Dentro de {{ range }}/{{ if }}/{{ with }}: plantilla compartida, nunca
           // data-dv estático (se repetiría en el DOM). sólo se guardan las clases.
-          output = spliceClassAttr(html, found.node, classAttr);
+          output = spliceClassAttr(html, found.node, eff.attr);
         }
       }
     }
@@ -897,15 +1043,19 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       dv: usedDv,
       assignedDv, // data-dv fijado automáticamente en esta escritura (null si ya lo tenía o está en range)
       inRange,
+      loop: loopInfo, // v0.14.1: { expr, index, count } si el guardado cayó en la plantilla del bucle
+      appendedToTemplateClass, // v0.14.1: clases fijas añadidas junto a class="{{ … }}"
       matchCount,
       newClasses,
       savedClasses: layoutClasses, // lo que quedó escrito en el atributo class del layout
       components: componentsInfo, // v0.12.0: operaciones de clases componente
       cssFile: cssRelPath(layoutsDir, componentsCss),
       ...(warning ? { warning } : {}), // v0.13.11 (issue #3)
-      message: matchCount > 1
-        ? `Clase actualizada (afecta a ${matchCount} elementos de la página)`
-        : 'Clase actualizada y guardada en disco'
+      message: loopInfo
+        ? `Plantilla de {{ range ${loopInfo.expr || '…'} }} actualizada (afecta a los ${loopInfo.count} elementos del bucle)`
+        : matchCount > 1
+          ? `Clase actualizada (afecta a ${matchCount} elementos de la página)`
+          : 'Clase actualizada y guardada en disco'
     });
   }
 
@@ -918,6 +1068,16 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       fromTemplate: true,
       error: `El elemento "${sawTemplate.usedSelector}" sólo existe dentro de una plantilla {{ … }} en ${rel}: no está escrito literalmente en ningún layout. Archivo no modificado.`,
       hint: FROM_TEMPLATE_HINT
+    });
+  }
+
+  if (loopHint) {
+    // v0.14.1: el DOM tiene varios elementos con ese selector pero no hay ninguna
+    // plantilla de bucle en la página → 409 claro, NUNCA escribir en otro elemento.
+    return sendJson(res, 409, {
+      ok: false,
+      loopTemplateNotFound: true,
+      error: `En el DOM hay ${matchCount} elementos con "${cleanSelector}" pero ninguna plantilla dentro de {{ range }}/{{ with }} de ${filePath} o sus partials los genera. Nada modificado: sin la plantilla del bucle el puente no escribe (podría pisar otro elemento). Etiqueta el contenedor con data-dv="N".`
     });
   }
 
@@ -1001,7 +1161,7 @@ function handleComponents(req, res, layoutsDir, componentsCss) {
 /* Localización compartida (archivo pedido primero, luego layouts/**)  */
 /* ------------------------------------------------------------------ */
 
-function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite) {
+function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, matchCount, loopIndex) {
   const absPath = resolveLayoutFile(filePath, layoutsDir);
   if (!absPath || !fs.existsSync(absPath)) {
     return { error: `Archivo de layout no encontrado: ${filePath}`, status: 404 };
@@ -1017,6 +1177,26 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite) {
     return { error: 'Indica selector o dv', status: 400 };
   }
   const idx = Number.isInteger(index) ? index : 0;
+  // v0.14.1 (rama loop-plantilla): si el DOM tiene varios elementos con este selector
+  // (matchCount>1), el código está dentro de un {{ range }} — se prefiere SIEMPRE la
+  // plantilla del bucle (inRange) antes que cualquier otro match posicional.
+  const loopHint = !hasDv && Number(matchCount) > 1
+    && cleanSelector && cleanSelector !== 'body' && cleanSelector !== 'html';
+  if (loopHint) {
+    const loopTarget = findLoopTarget(layoutsDir, absPath, cleanSelector, idx, Number(matchCount), loopIndex);
+    if (loopTarget) {
+      return { ...loopTarget, cleanSelector, fallbackGlobal: false };
+    }
+    if (forWrite) {
+      // nunca escribir en otro elemento: sin plantilla de bucle en la página → 409 claro
+      return {
+        error: `En el DOM hay ${matchCount} elementos con "${cleanSelector}" pero ninguna plantilla dentro de {{ range }}/{{ with }} de la página los genera. Etiqueta el contenedor con data-dv="N" o selecciona el primer elemento del bucle. Nada modificado.`,
+        status: 409,
+        loopTemplateNotFound: true
+      };
+    }
+    // sólo lectura: se sigue con el flujo normal pero marcando la sospecha (el panel avisa)
+  }
   // v0.13.9 (issue #1): candidatos = página primero (layout + sus partials + baseof);
   // en escrituras SIN dv, ONLY ahí — si el match sólo existe fuera de la página → 409 needsDv
   const pageCandidates = pageLayoutCandidates(layoutsDir, absPath);
@@ -1064,7 +1244,8 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite) {
         usedDv: loc.usedDv || null,
         cleanSelector,
         inRange: !!loc.inRange,
-        fallbackGlobal: !pageCandidates.includes(file) // v0.13.9: el match cayó fuera de la página (sólo lecturas)
+        fallbackGlobal: !pageCandidates.includes(file), // v0.13.9: el match cayó fuera de la página (sólo lecturas)
+        loopSuspected: loopHint // v0.14.1: había matchCount>1 pero el match cayó fuera de todo bucle
       };
     }
   }
@@ -1117,11 +1298,12 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite) {
   return { error: `No se encontró el elemento: ${selector}[${idx}] en ningún layout`, status: 404 };
 }
 
-/** Campos extra de error: fromTemplate (issue #5) y needsDv (issue #1). */
+/** Campos extra de error: fromTemplate (issue #5), needsDv (issue #1) y loopTemplateNotFound (v0.14.1). */
 function targetExtra(target) {
   const extra = {};
   if (target.fromTemplate) { extra.fromTemplate = true; extra.hint = target.hint; }
   if (target.needsDv) extra.needsDv = true;
+  if (target.loopTemplateNotFound) extra.loopTemplateNotFound = true;
   return extra;
 }
 
@@ -1166,7 +1348,8 @@ async function handleAssignId(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'data-dv inválido (solo [A-Za-z0-9_-], máx. 64 caracteres)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
+  // v0.14.1: matchCount/loopIndex para preferir la plantilla del bucle si el DOM tiene varios
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   const relFile = path.relative(layoutsDir, target.file).split(path.sep).join('/');
@@ -1269,7 +1452,9 @@ async function handleLocate(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false);
+  const matchCount = Number(body.matchCount || 1); // v0.14.1: cuántos elementos matchean el selector en el DOM
+  const loopIndex = Number.isInteger(body.loopIndex) ? body.loopIndex : undefined; // v0.14.1
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false, matchCount, loopIndex);
   // v0.13.8 (issue #5): /locate es de sólo lectura — si el match cae dentro de {{ … }}
   // (assets vía partial) se avisa con fromTemplate en vez de devolver el archivo falso
   if (target.fromTemplate) {
@@ -1290,7 +1475,9 @@ async function handleLocate(req, res, layoutsDir) {
     rootTag: !!target.rootTag,
     dv: target.usedDv,
     selector: target.usedSelector,
-    fallbackGlobal: !!target.fallbackGlobal // v0.13.9 (issue #1): el match cayó fuera de la página+sus partials
+    fallbackGlobal: !!target.fallbackGlobal, // v0.13.9 (issue #1): el match cayó fuera de la página+sus partials
+    loop: target.loop || null, // v0.14.1: { expr, index, count } si se resolvió a la plantilla del bucle
+    loopSuspected: !!target.loopSuspected // v0.14.1: matchCount>1 pero el match no está en ningún bucle
   });
 }
 
@@ -1312,7 +1499,8 @@ async function handleDelete(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
+  // v0.14.1: matchCount/loopIndex para preferir la plantilla del bucle si el DOM tiene varios
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -1375,7 +1563,8 @@ async function handleInsertHtml(req, res, layoutsDir) {
     return sendJson(res, 400, { ok: false, error: 'El HTML insertado no puede contener plantillas Hugo {{ }}' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
+  // v0.14.1: matchCount/loopIndex para preferir la plantilla del bucle si el DOM tiene varios
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   // El bloque nuevo recibe data-dv automático (raíz del fragmento) para poder
@@ -1604,7 +1793,9 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath y (dv o selector)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false);
+  const matchCount = Number(body.matchCount || 1); // v0.14.1: para preferir la plantilla del bucle
+  const loopIndex = Number.isInteger(body.loopIndex) ? body.loopIndex : undefined; // v0.14.1
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false, matchCount, loopIndex);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -1666,6 +1857,8 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
     selector: target.usedSelector,
     dv: target.usedDv,
     inRange,
+    loop: target.loop || null, // v0.14.1: { expr, index, count } si la sección está en la plantilla del bucle
+    loopSuspected: !!target.loopSuspected,
     classes: showClasses,
     classCount: ser.classCount,
     abbreviation: ser.abbreviation,
@@ -1708,7 +1901,9 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     return sendJson(res, 400, { ok: false, error: 'Faltan campos: filePath, (dv o selector) y (html o abbreviation)' });
   }
 
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true);
+  const matchCount = Number(body.matchCount || 1); // v0.14.1: para preferir la plantilla del bucle
+  const loopIndex = Number.isInteger(body.loopIndex) ? body.loopIndex : undefined; // v0.14.1
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, matchCount, loopIndex);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -1932,6 +2127,7 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     contentFile: contentFile || null,
     mdSkippedInRange,
     inRange,
+    loop: target.loop || null, // v0.14.1: { expr, index, count } si la sección editada es la plantilla del bucle
     message: deleted
       ? 'Sección eliminada del layout'
       : 'Estructura aplicada y guardada en disco'
@@ -2120,6 +2316,10 @@ module.exports = {
   duplicateDv,
   isDvValid,
   isInRange,
+  enclosingRangeExpr, // v0.14.1 (rama loop-plantilla)
+  partialRangeCallers, // v0.14.1
+  appendToTemplateClassAttr, // v0.14.1
+  findLoopTarget, // v0.14.1
   locateByDvId,
   locateByDvInFile,
   templateRanges,

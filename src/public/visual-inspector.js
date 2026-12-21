@@ -42,14 +42,21 @@
   let currentIndex = 0;
   let currentDv = ''; // data-dv del elemento seleccionado ('' = sin etiquetar todavía)
   let currentInRange = false; // true si el elemento está dentro de {{ range }}/{{ if }}/{{ with }}
+  let currentMatchCount = 1;  // v0.14.1: cuántos elementos matchean currentSelector en el DOM (>1 ⇒ bucle)
+  let currentLoopIndex = 0;   // v0.14.1: índice del elemento clicado dentro del bucle (0-based)
+  let currentLoop = null;     // v0.14.1: { expr, index, count } que devuelve el puente si resolvió a la plantilla del bucle
+  let currentLoopSelector = ''; // v0.14.1: selector sin el :nth-child final (matchea a TODOS los items del bucle)
+  let previewOriginals = null;  // v0.14.1: Map(el → class original) para restaurar la preview en vivo
   let componentsMap = {}; // v0.12.0: nombre de componente (@utility) → clases internas ("px-6 py-2 …")
 
   /* ------------------------------------------------------------------ */
   /* Utilidades                                                         */
   /* ------------------------------------------------------------------ */
 
-  // Selector estricto SOLO con tag + :nth-child real (sin clases, para no
-  // romper css-select con clases tipo "md:py-28" que parecen pseudo-clases).
+  // Selector estricto SOLO con tag + data-dv (si lo tiene) + :nth-child real (sin clases,
+  // para no romper css-select con clases tipo "md:py-28" que parecen pseudo-clases).
+  // v0.14.1: el data-dv de los ancestros ancla el selector al archivo correcto aunque
+  // haya elementos idénticos en otros partials con {{ range }} (problemas/fisios…).
   // Incluye el contenedor raíz (main/header/footer) porque ese vive en
   // baseof.html / partials, que es el archivo destino en esos casos.
   function getStrictSelector(el) {
@@ -58,6 +65,9 @@
     while (current && current.nodeType === 1) {
       const tag = current.tagName;
       let sel = tag.toLowerCase();
+      if (current.hasAttribute && current.hasAttribute('data-dv')) {
+        sel += '[data-dv="' + current.getAttribute('data-dv') + '"]';
+      }
       if (tag !== 'BODY' && tag !== 'MAIN' && tag !== 'HEADER' && tag !== 'FOOTER') {
         let nth = 1;
         let sibling = current.previousElementSibling;
@@ -68,6 +78,14 @@
       if (tag === 'BODY' || tag === 'MAIN' || tag === 'HEADER' || tag === 'FOOTER') break;
       current = current.parentElement;
     }
+    return parts.join(' > ');
+  }
+
+  // v0.14.1: selector del bucle completo — igual que el estricto pero sin el
+  // :nth-child del último segmento (así matchea a TODOS los items repetidos).
+  function loopBaseSelector(sel) {
+    const parts = String(sel).split(' > ');
+    parts[parts.length - 1] = parts[parts.length - 1].replace(/:nth-child\(\d+\)$/, '');
     return parts.join(' > ');
   }
 
@@ -406,6 +424,7 @@
       .vi-ref-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 22px; /* hueco para la × de cerrar */ }
       .vi-ref { flex: 0 1 auto; min-width: 0; font-family: ui-monospace, monospace; font-size: 12px; color: #f1f5f9; font-weight: 600; word-break: break-all; }
       .vi-warn { display: none; font-size: 11px; color: #fbbf24; line-height: 1.4; }
+      .vi-loop-actions { display: none; flex-wrap: wrap; gap: 6px; margin-top: 4px; } /* v0.14.1: acciones de la plantilla del bucle */
       .vi-hint { display: none; font-size: 11px; color: #64748b; line-height: 1.4; }
       .vi-hint b { color: #fb923c; font-weight: 700; }
       #vi-typo-hint { color: #f87171; }
@@ -449,6 +468,11 @@
             </div>
           </div>
           <div class="vi-warn" id="vi-inrange"></div>
+          <div class="vi-loop-actions" id="vi-loop-actions">
+            <button class="vi-btn sm" id="vi-loop-estructura" title="Abrir la plantilla del bucle en la pestaña Estructura">Ver plantilla (Estructura)</button>
+            <button class="vi-btn sm" id="vi-loop-append" style="display:none" title="Añadir las clases del editor como fijas junto a class=&quot;{{ … }}&quot; — aplican a TODOS los items del bucle">Añadir a la plantilla (todos)</button>
+            <button class="vi-btn sm" id="vi-loop-md" title="Abrir el .md de la página para editar este item concreto (clase/texto por instancia)">Editar item en el .md</button>
+          </div>
         </div>
         <div class="vi-tabs">
           <button class="vi-tab active" data-tab="estilo">Estilo</button>
@@ -504,6 +528,10 @@
     const refEl = $('#vi-ref');
     const btnCopyRef = $('#vi-copy-ref');
     const inrangeEl = $('#vi-inrange');
+    const loopActionsEl = $('#vi-loop-actions'); // v0.14.1
+    const btnLoopEstructura = $('#vi-loop-estructura'); // v0.14.1
+    const btnLoopAppend = $('#vi-loop-append'); // v0.14.1
+    const btnLoopMd = $('#vi-loop-md'); // v0.14.1
     const compHintEl = $('#vi-comp-hint');
     const typoHintEl = $('#vi-typo-hint');
 
@@ -629,9 +657,34 @@
       highlightEl.scrollLeft = textarea.scrollLeft;
     }
 
+    // v0.14.1: si el elemento seleccionado es un item de un bucle (matchCount>1),
+    // la preview se aplica a TODOS los items (currentLoopSelector), no sólo al clicado.
+    function previewTargets() {
+      if (currentLoopSelector) {
+        try {
+          const t = [...document.querySelectorAll(currentLoopSelector)];
+          if (t.length > 1) return t;
+        } catch { /* selector no aplicable */ }
+      }
+      return currentTarget ? [currentTarget] : [];
+    }
+
     // Aplica la preview en vivo al elemento (componentes: nombre(…) → nombre, etc.)
     function applyLivePreview() {
-      if (currentTarget) currentTarget.className = previewClasses(textarea.value);
+      const val = previewClasses(textarea.value);
+      const targets = previewTargets();
+      if (!previewOriginals) previewOriginals = new Map(targets.map(t => [t, t.getAttribute('class') || '']));
+      for (const t of targets) t.className = val;
+    }
+
+    // v0.14.1: restaura las clases originales de la preview (al cerrar el panel o deshacer)
+    function restorePreview() {
+      if (previewOriginals) {
+        for (const [t, c] of previewOriginals) {
+          if (t.isConnected) t.setAttribute('class', c);
+        }
+      }
+      previewOriginals = null;
     }
 
     // Muestra la pista sólo si hay algún componente conocido en el editor
@@ -816,11 +869,17 @@
     }
 
     function hidePanel() {
+      restorePreview(); // v0.14.1: deshace la preview en vivo (también en bucles)
       panelEl.style.display = 'none';
       currentTarget = null;
       currentDv = '';
       currentInRange = false;
+      currentLoop = null;
+      currentMatchCount = 1;
+      currentLoopSelector = '';
       inrangeEl.style.display = 'none';
+      loopActionsEl.style.display = 'none';
+      btnLoopAppend.style.display = 'none';
       infoMenu.classList.remove('open');
       setEditorValue('');
       clearEmmetPreview();
@@ -858,7 +917,23 @@
       currentIndex = getElementIndex(el);
       currentDv = el.getAttribute('data-dv') || '';
       currentInRange = false;
+      currentLoop = null;
+      // v0.14.1: ¿cuántos elementos matchean este selector en el DOM? >1 ⇒ bucle ({{ range }})
+      currentMatchCount = 1;
+      currentLoopIndex = 0;
+      currentLoopSelector = '';
+      previewOriginals = null;
+      try { currentMatchCount = Math.max(1, document.querySelectorAll(currentSelector).length); } catch { /* selector no aplicable */ }
+      if (currentMatchCount > 1) {
+        currentLoopSelector = loopBaseSelector(currentSelector);
+        try {
+          const all = [...document.querySelectorAll(currentLoopSelector)];
+          currentLoopIndex = Math.max(0, all.indexOf(el));
+        } catch { currentLoopIndex = 0; }
+      }
       inrangeEl.style.display = 'none';
+      loopActionsEl.style.display = 'none';
+      btnLoopAppend.style.display = 'none';
 
       infoFileEl.textContent = currentFilePath;
       refEl.textContent = shortLabel(el);
@@ -874,7 +949,9 @@
           filePath: currentFilePath,
           dv: currentDv || undefined,
           selector: currentSelector,
-          index: currentIndex
+          index: currentIndex,
+          matchCount: currentMatchCount, // v0.14.1
+          loopIndex: currentLoopIndex     // v0.14.1
         })
       })
         .then(r => r.json())
@@ -887,9 +964,20 @@
             inrangeEl.style.display = '';
             return;
           }
-          currentInRange = !!j.inRange;
-          if (currentInRange) {
+          currentLoop = j.loop || null; // v0.14.1: { expr, index, count } si se resolvió a la plantilla del bucle
+          currentInRange = !!j.inRange || !!currentLoop;
+          if (currentLoop && currentLoop.expr) {
+            // v0.14.1: elemento de un bucle resuelto a su plantilla — editar aplica a TODOS
+            inrangeEl.textContent = `Plantilla compartida de {{ range ${currentLoop.expr} }} — item ${currentLoop.index + 1} de ${currentLoop.count}. Al guardar, el cambio aplica a los ${currentLoop.count} elementos del bucle (${j.file || currentFilePath}).`;
+            inrangeEl.style.display = '';
+            loopActionsEl.style.display = '';
+          } else if (currentInRange) {
             inrangeEl.textContent = 'dentro de {{ range }}: plantilla compartida — no lleva data-dv. Textos/url/clases por instancia: ' + guessContentFile() + '. Cambiar la plantilla afecta a todos los elementos del bucle.';
+            inrangeEl.style.display = '';
+            loopActionsEl.style.display = '';
+          } else if (j.loopSuspected) {
+            // v0.14.1: hay varios elementos en el DOM pero el match no cayó en ningún bucle
+            inrangeEl.textContent = `Hay ${currentMatchCount} elementos con este selector en el DOM pero la plantilla no está dentro de ningún {{ range }} (cayó en ${j.file || '—'}). Etiqueta el contenedor con data-dv para editarlo sin riesgo.`;
             inrangeEl.style.display = '';
           }
         })
@@ -994,6 +1082,7 @@
     });
 
     btnUndo.addEventListener('click', () => {
+      restorePreview(); // v0.14.1: vuelve a las clases originales antes de re-aplicar
       setEditorValue(originalClasses); // v0.13.6: conserva el caret
       applyLivePreview();
       syncHighlight();
@@ -1005,8 +1094,10 @@
       navigator.clipboard.writeText(textarea.value).then(() => showToast('Clases copiadas'));
     });
 
-    btnSave.addEventListener('click', async () => {
-      if (!currentTarget) return;
+    // v0.14.1: appendTpl=true → POST /save con appendToTemplateClass (añade clases fijas
+    // junto a class="{{ … }}"; aplican a todo el bucle). Devuelve el result del puente.
+    async function saveClasses(appendTpl) {
+      if (!currentTarget) return null;
       const newClasses = textarea.value.trim();
       try {
         const response = await fetch(BRIDGE_URL, {
@@ -1017,7 +1108,10 @@
             dv: currentDv || undefined,
             selector: currentSelector,
             index: currentIndex,
-            newClasses: newClasses
+            newClasses: newClasses,
+            matchCount: currentMatchCount, // v0.14.1
+            loopIndex: currentLoopIndex,   // v0.14.1
+            ...(appendTpl ? { appendToTemplateClass: true } : {}) // v0.14.1
           })
         });
         const result = await response.json();
@@ -1033,14 +1127,18 @@
             ? result.components.filter(c => c.action !== 'collapsed')
             : [];
           const parts = [];
-          if (result.inRange || currentInRange) parts.push('plantilla compartida: afecta a todos los elementos del bucle');
+          if (result.loop && result.loop.expr) {
+            // v0.14.1: guardado en la plantilla del bucle → aplica a todos los items
+            parts.push(`plantilla de {{ range ${result.loop.expr} }}: aplica a los ${result.loop.count} elementos del bucle (item ${result.loop.index + 1})`);
+          } else if (result.inRange || currentInRange) parts.push('plantilla compartida: afecta a todos los elementos del bucle');
           else if (result.assignedDv) parts.push('data-dv=' + result.assignedDv + ' fijado automáticamente');
+          if (result.appendedToTemplateClass) parts.push('clases fijas añadidas junto a class="{{ … }}": aplican a todo el bucle');
           for (const c of comps) {
             if (c.action === 'created') parts.push(`componente ${c.name} creado (${c.usage || 0} uso${c.usage === 1 ? '' : 's'} en la web)`);
             else if (c.action === 'updated') parts.push(`componente ${c.name} actualizado — afecta a ${c.usage || 0} elemento${c.usage === 1 ? '' : 's'}`);
             else if (c.action === 'deleted') parts.push(`componente ${c.name} eliminado del CSS` + (c.usage ? ` — quedan ${c.usage} elemento${c.usage === 1 ? '' : 's'} con la clase pero sin estilo` : ''));
           }
-          showToast(parts.length ? 'Guardado en disco · ' + parts.join(' · ') : 'Guardado en disco', 'vi-toast success');
+          showToast(parts.length ? 'Guardado en disco · ' + parts.join(' · ') : 'Guardado en disco', 'vi-toast success', result.loop ? 6000 : undefined);
           if (result.warning) showToast(result.warning, 'warn', 6000); // v0.13.11 (issue #3): p. ej. tailwind sin soporte de @apply en @utility
           if (comps.length) await loadComponents(); // refrescar el mapa (creado/borrado)
           if (result.savedClasses !== undefined) {
@@ -1053,16 +1151,34 @@
           syncHighlight();
           updateCompHint();
           updateTypoHint();
+          btnLoopAppend.style.display = 'none';
         } else {
           // v0.13.10 (issue #2): el 500 de class="{{ … }}" (u otros) se muestra como aviso
           // ámbar visible con el hint del puente (qué hacer: editar la variable en el .md)
           showToast('Error: ' + (result.error || 'desconocido') + (result.hint ? ' — ' + result.hint : ''), 'warn', 5000);
+          // v0.14.1: si estamos en un bucle y el class es plantilla, ofrecer añadir las
+          // clases como fijas a la plantilla (aplican a todos los items del bucle)
+          if ((currentInRange || currentLoop) && result.hint && /class="\{\{/.test(result.error || '')) {
+            btnLoopAppend.style.display = '';
+            if (loopActionsEl.style.display === 'none') loopActionsEl.style.display = '';
+          }
         }
+        return result;
       } catch (err) {
         showToast('No se pudo contactar con el puente (puerto 3000)');
         console.error(err);
+        return null;
       }
+    }
+
+    btnSave.addEventListener('click', () => saveClasses(false));
+
+    // v0.14.1: botones de la plantilla del bucle
+    btnLoopEstructura.addEventListener('click', () => showTab('estructura'));
+    btnLoopMd.addEventListener('click', () => {
+      window.open(BRIDGE_BASE + '/content?path=' + encodeURIComponent(guessContentFile()), '_blank');
     });
+    btnLoopAppend.addEventListener('click', () => saveClasses(true));
 
     /* ------------------------------------------------------------------ */
     /* Estructura (Emmet): el puente lee la sección (POST /structure) y   */
@@ -1094,6 +1210,8 @@
             dv: currentDv || undefined,
             selector: currentSelector,
             index: currentIndex,
+            matchCount: currentMatchCount, // v0.14.1
+            loopIndex: currentLoopIndex,   // v0.14.1
             classes: !!showClasses,
             format: 'html' // v0.14.0 (rama estructura-html): vista HTML plano; emmet sólo inline (líneas sueltas)
           })
@@ -1111,7 +1229,8 @@
           emmetClassesLabel.title = j.classCount
             ? 'mostrar las ' + j.classCount + ' clases de la sección en el HTML'
             : 'mostrar las clases en el HTML';
-          if (j.inRange) showToast('dentro de {{ range }}: el cambio afecta a toda la plantilla compartida');
+          if (j.loop && j.loop.expr) showToast(`plantilla de {{ range ${j.loop.expr} }} — item ${j.loop.index + 1} de ${j.loop.count}: el cambio afecta a los ${j.loop.count} elementos del bucle`, undefined, 6000); // v0.14.1
+          else if (j.inRange) showToast('dentro de {{ range }}: el cambio afecta a toda la plantilla compartida');
           if (j.hasHtmlComments) showToast('Aviso: la sección contiene comentarios HTML <!-- -->');
           // v0.13.7 (issue #6): en vista emmet el puente valida el round-trip
           if (j.viewFormat !== 'html' && j.roundTrip && j.roundTrip.ok === false) showToast('Aviso round-trip: ' + j.roundTrip.error + ' — esa parte habrá que editarla a mano');
@@ -1226,6 +1345,8 @@
             dv: currentDv || undefined,
             selector: currentSelector,
             index: currentIndex,
+            matchCount: currentMatchCount, // v0.14.1
+            loopIndex: currentLoopIndex,   // v0.14.1
             rootDv: structRootDv || undefined,
             html: emmetInput.value, // v0.14.0: vista HTML plano; las líneas emmet inline se expanden en el puente
             contentFile: guessContentFile()
@@ -1237,7 +1358,8 @@
           parts.push(j.deleted ? 'Sección eliminada de ' + (j.file || currentFilePath) : 'Estructura aplicada en ' + (j.file || currentFilePath));
           if (j.assignedDvs && j.assignedDvs.length) parts.push('data-dv nuevo: ' + j.assignedDvs.join(', '));
           if (j.insertedVars && j.insertedVars.length) parts.push('añadidas al .md: ' + j.insertedVars.join(', '));
-          if (j.inRange) parts.push('afecta a toda la plantilla compartida ({{ range }})');
+          if (j.loop && j.loop.expr) parts.push(`plantilla de {{ range ${j.loop.expr} }}: afecta a los ${j.loop.count} elementos del bucle`); // v0.14.1
+          else if (j.inRange) parts.push('afecta a toda la plantilla compartida ({{ range }})');
           showToast(parts.join(' · ') + ' — Hugo recarga solo', 'vi-toast success');
           clearEmmetPreview();
           loadStructure(emmetClassesChk.checked); // refrescar el editor con lo que quedó en disco
