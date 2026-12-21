@@ -2,6 +2,21 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.14.1] - 2026-12-21 — Estilar items de un `{{ range }}` editando la plantilla del bucle (rama `loop-plantilla`)
+
+### Añadido
+- **Seleccionar cualquier item de un bucle resuelve a la plantilla del bucle.** `/locate`, `/save`, `/structure`, `/structure-apply`, `/delete`, `/insert-html` y `/assign-id` aceptan `matchCount` (+ `loopIndex`): si el DOM tiene más de un elemento con el selector, el puente prefiere SIEMPRE el match dentro de `{{ range }}/{{ with }}` (o en un partial invocado dentro de uno) antes que cualquier match posicional. La respuesta trae `loop: { expr, index, count }` (p. ej. `{{ range $hero.botones }}`, item 2 de 3). En escritura, si no hay plantilla de bucle en la página → **409 `loopTemplateNotFound`**: nunca se escribe en otro elemento por posición (antes el selector colapsado podía aterrizar en el partial equivocado, p. ej. el hero).
+- **Prioridad por especificidad:** `locateLoopInPage` itera las variantes del selector de más a menos específicas en TODOS los archivos de la página (no archivo por archivo), y los `[data-dv=…]` de los ancestros anclan el archivo correcto aunque otro partial tenga el mismo tag dentro de su propio `{{ range }}` (problemas vs fisios). Las variantes que tiran un segmento con `data-dv` sólo se prueban en partials llamados dentro de un bucle (caso `boton-cta.html` en el hero).
+- **`partialRangeCallers`:** un partial invocado dentro de `{{ range }}` hereda `inRange` (sus nodos se repiten en el DOM aunque dentro del partial no haya bloque abierto).
+- **`appendToTemplateClass: true` en `/save`:** añade clases FIJAS junto a `class="{{ … }}"` (`class="{{ $b.clase }}"` → `class="{{ $b.clase }} px-4"`); las llaves no se tocan (la guarda de plantillas pasa) y el cambio aplica a TODO el bucle. Sin el flag, el 500 con hint de issue #2 se mantiene.
+- **Selector estricto del inspector con `data-dv` de ancestros** (`section[data-dv="120"] > …`), para anclar al archivo correcto con partials.
+- **Panel:** aviso fijo "Plantilla compartida de `{{ range expr }}` — item k de N: al guardar aplica a los N elementos"; la **preview en vivo se aplica a todos los items del bucle** (y se restaura al cerrar/deshacer); botones **Ver plantilla (Estructura)**, **Editar item en el .md** y **Añadir a la plantilla (todos)** (este último aparece cuando el `class` es `{{ … }}` y el save devolvió el 500 con hint).
+- `selectorVariants` recorta padres también sobre las variantes colapsadas de `:nth-child` (antes `div > a:nth-child(2)` nunca probaba `a` plano).
+
+### Tests
+- 13 nuevos en `test/loop-templates.test.js` (**141 en total, en verde**): `enclosingRangeExpr`, `partialRangeCallers`, `appendToTemplateClassAttr`, `findLoopTarget` (incl. colisión mismo tag en dos partials con dv de ancestro), E2E del puente: locate/save en bucle (escribe en la plantilla sin data-dv, otro partial intacto), 409 `loopTemplateNotFound`, 500→append en `class="{{ … }}"`, `/structure` con `matchCount`.
+- E2E manual con curl sobre osteo (rama vía copia local): locate de `article` de fisios/problemas y del botón del hero → archivo y `loop.expr` correctos; save en bucle → `git diff` toca sólo el partial del bucle; appendToTemplateClass → `class="{{ $b.clase }} w-full"`; 1313 → 200.
+
 ## [0.14.0] - 2026-12-18 — Pestaña Estructura en HTML plano (antes en rama `estructura-html`, ver PLAN-ESTRUCTURA.md)
 
 ### Cambiado
