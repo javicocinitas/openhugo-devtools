@@ -159,6 +159,16 @@ test('findLoopTarget: selector con data-dv de ancestros ancla al partial correct
   assert.strictEqual(findLoopTarget(layouts, idx, 'section[data-dv="50"] > div[data-dv="52"] > article:nth-child(2)', 0, 3, 1), null);
 });
 
+test('findLoopTarget: dv con :nth-child en el mismo segmento (nth posicional del DOM) sigue anclando por dv', () => {
+  const dir = makeProject();
+  const layouts = path.join(dir, 'layouts');
+  // en el DOM section[data-dv=30] puede ser :nth-child(5) bajo main; en el código es único
+  const t = findLoopTarget(layouts, path.join(layouts, 'index.html'),
+    'section[data-dv="30"]:nth-child(5) > div[data-dv="32"] > article:nth-child(2)', 0, 3, 1);
+  assert.ok(t && t.file && path.basename(t.file) === 'lista.html', 'ancla por el atributo dv, no por el nth');
+  assert.strictEqual(t.loop.expr, '.Params.items');
+});
+
 test('findLoopTarget: sin plantilla de bucle devuelve null (el llamador decide el 409)', () => {
   const dir = makeProject();
   const layouts = path.join(dir, 'layouts');
@@ -245,7 +255,7 @@ test('E2E /save en bucle: escribe la clase en la plantilla (sin data-dv) y afect
   } finally { server.close(); }
 });
 
-test('E2E /save con matchCount>1 pero sin plantilla de bucle → 409 loopTemplateNotFound, nada escrito', async () => {
+test('E2E /save con matchCount>1 pero sin plantilla de bucle → flujo normal (404 si no existe), nada escrito', async () => {
   const dir = makeProject();
   const otrosPath = path.join(dir, 'layouts', 'partials', 'otros.html');
   const listaPath = path.join(dir, 'layouts', 'partials', 'lista.html');
@@ -253,17 +263,32 @@ test('E2E /save con matchCount>1 pero sin plantilla de bucle → 409 loopTemplat
   const antesLista = fs.readFileSync(listaPath, 'utf8');
   const { server, base } = await startBridge(dir);
   try {
+    // v0.14.3: sin bucle no hay 409 loopTemplateNotFound; el selector con nth real resuelve
+    // por posición dentro de la página (aquí no existe ningún h1 → 404, nada tocado)
     const r = await post(base, '/save', {
       filePath: 'layouts/index.html',
-      selector: 'h1:nth-child(2)', // no existe dentro de ningún {{ range }} del fixture
+      selector: 'h1:nth-child(2)',
       index: 0,
       matchCount: 3,
       newClasses: 'bg-red-100'
     });
-    assert.strictEqual(r.status, 409);
-    assert.strictEqual(r.body.loopTemplateNotFound, true);
+    assert.strictEqual(r.status, 404);
     assert.strictEqual(fs.readFileSync(otrosPath, 'utf8'), antesOtros, 'otros.html intacto');
     assert.strictEqual(fs.readFileSync(listaPath, 'utf8'), antesLista, 'lista.html intacto');
+
+    // y con un elemento literal fuera de bucle (con dv de ancestro) matchCount>1 no rompe:
+    // resuelve al article único de otros.html por posición
+    const r2 = await post(base, '/save', {
+      filePath: 'layouts/index.html',
+      selector: 'section[data-dv="50"] > div[data-dv="52"] > article:nth-child(1)',
+      index: 0,
+      matchCount: 2,
+      newClasses: 'otro bg-blue-100'
+    });
+    assert.strictEqual(r2.status, 200, JSON.stringify(r2.body));
+    assert.strictEqual(r2.body.file, 'partials/otros.html');
+    assert.strictEqual(r2.body.inRange, false);
+    assert.ok(fs.readFileSync(otrosPath, 'utf8').includes('class="otro bg-blue-100"'));
   } finally { server.close(); }
 });
 

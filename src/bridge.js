@@ -365,13 +365,13 @@ function locateLoopInPage(layoutsDir, pageCandidates, selector, index, rangeCall
   for (const file of pageCandidates) {
     try { htmls.set(file, fs.readFileSync(file, 'utf8')); } catch { /* sin leer */ }
   }
-  // v0.14.1: si el selector trae [data-dv=…] en algún ancestro, las variantes que tiren
-  // esos segmentos sólo se prueban en partials llamados dentro de un bucle (fileRangeExpr):
-  // ahí el tag vive en otro archivo y no puede anclarse por el dv del llamador, pero sí
-  // vale recortar (caso boton-cta.html dentro de {{ range $hero.botones }}).
-  const dvSegs = String(selector).split(' > ').filter(s => s.includes('[data-dv='));
+  // v0.14.3: si el selector trae [data-dv=…] en algún ancestro, las variantes que tiren
+  // esos ATRIBUTOS (el nth del dv se ignora: es posicional del DOM, no del archivo) sólo
+  // se prueban en partials llamados dentro de un bucle (fileRangeExpr): ahí el tag vive
+  // en otro archivo y no puede anclarse por el dv del llamador (caso boton-cta en el hero).
+  const dvAttrs = [...new Set([...String(selector).matchAll(/\[data-dv=[^\]]+\]/g)].map(m => m[0]))];
   for (const variant of selectorVariants(selector)) {
-    const keepDv = !dvSegs.length || dvSegs.every(d => variant.split(' > ').includes(d));
+    const keepDv = !dvAttrs.length || dvAttrs.every(d => variant.includes(d));
     const hits = [];
     for (const file of pageCandidates) {
       const html = htmls.get(file);
@@ -822,8 +822,10 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
   const hasDv = dv !== undefined && dv !== null && String(dv).trim() !== '';
   const idx = Number.isInteger(index) ? index : 0;
   const matchCount = Number(body.matchCount || 1);
-  // v0.14.1 (rama loop-plantilla): matchCount>1 en el DOM ⇒ el código está en un bucle;
-  // se busca la plantilla del {{ range }} y NUNCA se escribe en otro elemento.
+  // v0.14.1 (rama loop-plantilla): matchCount>1 en el DOM ⇒ probablemente hay un bucle;
+  // se busca la plantilla del {{ range }}. v0.14.3: sólo si se encuentra (loopActive) se
+  // restringe la escritura a ella; si no hay bucle se sigue el flujo normal (elemento
+  // literal con hermanos: el :nth-child sí existe en el código).
   const loopHint = !hasDv && matchCount > 1;
   // v0.14.1: appendToTemplateClass=true permite añadir clases FIJAS junto a class="{{ … }}"
   // (p. ej. class="{{ $b.clase }}" → class="{{ $b.clase }} px-4"): aplican a todo el bucle.
@@ -893,9 +895,11 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       error: `El selector "${cleanSelector}" matchea dentro de varios bucles (${files.join(', ')}) y no lleva data-dv de ancestro para desempatar. Recarga la página (el inspector incluye [data-dv] en el selector) o etiqueta el contenedor del bucle con data-dv="N". Nada modificado.`
     });
   }
+  // v0.14.3: sólo hay "modo bucle" si de verdad se encontró la plantilla (loopPre.file)
+  const loopActive = !!(loopHint && loopPre && loopPre.file);
   const candidates = hasDv
     ? [absPath, ...allFiles.filter(f => f !== absPath)]
-    : (loopPre && loopPre.file ? [loopPre.file] : pageCandidates);
+    : (loopActive ? [loopPre.file] : pageCandidates);
   let loopInfo = null; // v0.14.1: { expr, index, count } cuando el guardado cae en la plantilla del bucle
 
   for (const file of candidates) {
@@ -963,11 +967,11 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         }
       }
     } else {
-      // v0.14.1: con loopHint (matchCount>1 en el DOM) sólo se acepta el match dentro
-      // de un bucle (onlyInRange), con la variante que ya resolvió locateLoopInPage —
-      // nunca se escribe en otro elemento por posición.
-      const found = loopHint
-        ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: (loopPre && loopPre.found) ? loopPre.found.usedSelector : undefined })
+      // v0.14.3: con loopActive (matchCount>1 y plantilla de bucle encontrada) sólo se
+      // acepta el match dentro del bucle (onlyInRange), con la variante que ya resolvió
+      // locateLoopInPage. Si no hay bucle, flujo normal con el :nth-child real.
+      const found = loopActive
+        ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: loopPre.found.usedSelector })
         : locateInHtml(html, cleanSelector, idx);
       if (found && found.rejected) {
         // v0.13.8: dentro de {{ … }} no es HTML real → no se escribe ahí
@@ -977,8 +981,8 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       if (found) {
         const loc = found.node.sourceCodeLocation;
         const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
-        inRange = loopHint ? !!found.inRangeEffective : isInRange(html, startOffset);
-        if (loopHint) loopInfo = { expr: found.loopExpr, index: Number.isInteger(body.loopIndex) ? body.loopIndex : idx, count: matchCount };
+        inRange = loopActive ? !!found.inRangeEffective : isInRange(html, startOffset);
+        if (loopActive) loopInfo = { expr: found.loopExpr, index: Number.isInteger(body.loopIndex) ? body.loopIndex : idx, count: matchCount };
         usedSelector = found.usedSelector;
         const eff = effectiveClassAttr(html, found.node); // v0.13.10 (issue #2) + v0.14.1 appendToTemplateClass
         if (eff.guard) return sendJson(res, 500, { ok: false, ...eff.guard });
@@ -1120,16 +1124,6 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
     });
   }
 
-  if (loopHint) {
-    // v0.14.1: el DOM tiene varios elementos con ese selector pero no hay ninguna
-    // plantilla de bucle en la página → 409 claro, NUNCA escribir en otro elemento.
-    return sendJson(res, 409, {
-      ok: false,
-      loopTemplateNotFound: true,
-      error: `En el DOM hay ${matchCount} elementos con "${cleanSelector}" pero ninguna plantilla dentro de {{ range }}/{{ with }} de ${filePath} o sus partials los genera. Nada modificado: sin la plantilla del bucle el puente no escribe (podría pisar otro elemento). Etiqueta el contenedor con data-dv="N".`
-    });
-  }
-
   if (!hasDv) {
     // v0.13.9 (issue #1): escritura sin dv fuera de la página → 409 needsDv (o fromTemplate
     // si el match global también cae en {{ … }}), NUNCA escribir en otro archivo
@@ -1248,15 +1242,11 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, m
       // sólo lectura: se sigue con el flujo normal pero marcando la ambigüedad (el panel avisa)
     } else if (loopTarget) {
       return { ...loopTarget, cleanSelector, fallbackGlobal: false };
-    } else if (forWrite) {
-      // nunca escribir en otro elemento: sin plantilla de bucle en la página → 409 claro
-      return {
-        error: `En el DOM hay ${matchCount} elementos con "${cleanSelector}" pero ninguna plantilla dentro de {{ range }}/{{ with }} de la página los genera. Etiqueta el contenedor con data-dv="N" o selecciona el primer elemento del bucle. Nada modificado.`,
-        status: 409,
-        loopTemplateNotFound: true
-      };
     }
-    // sólo lectura: se sigue con el flujo normal pero marcando la sospecha (el panel avisa)
+    // v0.14.3: si matchCount>1 pero NO hay plantilla de bucle, NO es un 409: puede ser un
+    // elemento literal con varios hermanos (el :nth-child existe en el código) → se sigue
+    // el flujo normal, que ya resuelve por posición dentro de la página (y 409 needsDv
+    // si sólo existe fuera). El 409 sólo queda para la ambigüedad entre bucles (arriba).
   }
   // v0.13.9 (issue #1): candidatos = página primero (layout + sus partials + baseof);
   // en escrituras SIN dv, ONLY ahí — si el match sólo existe fuera de la página → 409 needsDv

@@ -81,12 +81,16 @@
     return parts.join(' > ');
   }
 
-  // v0.14.1: selector del bucle completo — igual que el estricto pero sin el
-  // :nth-child del último segmento (así matchea a TODOS los items repetidos).
+  // v0.14.3: selector BASE del bucle — quita TODOS los :nth-child (conserva el [data-dv]).
+  // El nth del DOM es posicional global (p. ej. section[data-dv=120] es :nth-child(5) bajo
+  // main) y no existe así en el código del archivo; sin quitarlo, querySelectorAll del
+  // base daba 1 en vez de N y el puente no entraba en modo bucle. Con el nth quitado, un
+  // item de bucle da N (los N items comparten la ruta) y un elemento único anclado por dv
+  // da 1 (el dv es único en el DOM).
   function loopBaseSelector(sel) {
-    const parts = String(sel).split(' > ');
-    parts[parts.length - 1] = parts[parts.length - 1].replace(/:nth-child\(\d+\)$/, '');
-    return parts.join(' > ');
+    return String(sel).split(' > ')
+      .map(seg => seg.replace(/:nth-child\(\d+\)/g, ''))
+      .join(' > ');
   }
 
   // Con el selector anterior ya único por :nth-child, el índice siempre es 0.
@@ -918,19 +922,17 @@
       currentDv = el.getAttribute('data-dv') || '';
       currentInRange = false;
       currentLoop = null;
-      // v0.14.1: ¿cuántos elementos matchean este selector en el DOM? >1 ⇒ bucle ({{ range }})
+      // v0.14.3: matchCount se cuenta sobre el selector BASE (sin nth en segmentos sin
+      // data-dv): >1 ⇒ el elemento está dentro de un {{ range }} (los items comparten ruta).
+      currentLoopSelector = loopBaseSelector(currentSelector);
       currentMatchCount = 1;
       currentLoopIndex = 0;
-      currentLoopSelector = '';
       previewOriginals = null;
-      try { currentMatchCount = Math.max(1, document.querySelectorAll(currentSelector).length); } catch { /* selector no aplicable */ }
-      if (currentMatchCount > 1) {
-        currentLoopSelector = loopBaseSelector(currentSelector);
-        try {
-          const all = [...document.querySelectorAll(currentLoopSelector)];
-          currentLoopIndex = Math.max(0, all.indexOf(el));
-        } catch { currentLoopIndex = 0; }
-      }
+      try {
+        const all = [...document.querySelectorAll(currentLoopSelector)];
+        currentMatchCount = Math.max(1, all.length);
+        currentLoopIndex = Math.max(0, all.indexOf(el));
+      } catch { /* selector no aplicable */ }
       inrangeEl.style.display = 'none';
       loopActionsEl.style.display = 'none';
       btnLoopAppend.style.display = 'none';
