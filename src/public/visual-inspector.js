@@ -52,6 +52,7 @@
   let currentLoopIndex = 0;   // v0.14.1: índice del elemento clicado dentro del bucle (0-based)
   let currentLoop = null;     // v0.14.1: { expr, index, count } que devuelve el puente si resolvió a la plantilla del bucle
   let currentLoopSelector = ''; // v0.14.1: selector sin el :nth-child final (matchea a TODOS los items del bucle)
+  let currentIntraOverride = null; // v0.15.0: anchor elegido a mano en el panel (índice dentro de la plantilla del bucle); null = automático (g%k)
   let previewOriginals = null;  // v0.14.1: Map(el → class original) para restaurar la preview en vivo
   let componentsMap = {}; // v0.12.0: nombre de componente (@utility) → clases internas ("px-6 py-2 …")
 
@@ -429,6 +430,10 @@
       .vi-classes-toggle input { accent-color: #3b82f6; margin: 0; }
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #334155; border-radius: 8px; font-size: 12px; background: #1e293b; color: #e2e8f0; box-sizing: border-box; }
       .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 170px; overflow-y: auto; color: #cbd5e1; } /* v0.13.15 (#10): wrap suave */
+      .vi-diff { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 220px; overflow-y: auto; color: #cbd5e1; } /* v0.15.0: diff antes de aplicar */
+      .vi-diff .add { color: #34d399; }
+      .vi-diff .del { color: #f87171; }
+      .vi-diff .vi-block-title { font-weight: 700; font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 6px; }
       /* Pestañas del panel */
       .vi-head { display: flex; flex-direction: column; gap: 6px; }
       .vi-ref-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 22px; /* hueco para la × de cerrar */ }
@@ -507,9 +512,14 @@
             <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="65536" spellcheck="false" placeholder="selecciona un elemento de la página…&#10;&#10;&lt;section&gt;&#10;  &lt;h2&gt;{{ .Params.titulo }}&lt;/h2&gt;&#10;  &lt;p&gt;texto&lt;/p&gt;&#10;&lt;/section&gt;&#10;&#10;(línea suelta tipo  sec  = emmet: Tab la expande)"></textarea>
           </div>
           <pre class="vi-preview" id="vi-emmet-html" style="display:none"></pre>
+          <pre class="vi-diff" id="vi-diff" style="display:none"></pre>
+          <div class="vi-actions" id="vi-diff-actions" style="display:none">
+            <button class="vi-btn" id="vi-diff-cancel" title="Descartar el cambio propuesto (no escribe)">Descartar</button>
+            <button class="vi-btn success" id="vi-diff-ok" title="Escribir de verdad lo que muestra el diff">Aplicar de verdad</button>
+          </div>
           <div class="vi-actions">
             <button class="vi-btn" id="vi-emmet-preview">Previsualizar</button>
-            <button class="vi-btn success" id="vi-emmet-apply" title="Aplicar (⌘S / Ctrl+S)">Aplicar</button>
+            <button class="vi-btn success" id="vi-emmet-apply" title="Aplicar (⌘S / Ctrl+S) — antes muestra el diff, nada se escribe hasta confirmar">Aplicar</button>
             <label class="vi-classes-toggle" id="vi-emmet-classes-label" title="mostrar las clases en el HTML"><input type="checkbox" id="vi-emmet-classes"> clases</label>
           </div>
         </div>
@@ -552,6 +562,9 @@
     const emmetClassesChk = $('#vi-emmet-classes');
     const emmetClassesLabel = $('#vi-emmet-classes-label');
     const btnOpenMd = $('#vi-open-md');
+    const diffEl = $('#vi-diff');            // v0.15.0: diff antes de aplicar
+    const diffActionsEl = $('#vi-diff-actions');
+    let pendingApply = null;                 // v0.15.0: { } tras el dryRun, esperando confirmar
 
     // v0.13.6: escribe el valor del editor SIN perder el caret. Cualquier asignación
     // programática de textarea.value manda el caret al final (eso rompía la escritura
@@ -883,6 +896,7 @@
       panelEl.style.display = 'none';
       currentTarget = null;
       navStack = []; navIndex = -1; // v0.14.4
+      currentIntraOverride = null; // v0.15.0
       currentDv = '';
       currentInRange = false;
       currentLoop = null;
@@ -894,6 +908,7 @@
       infoMenu.classList.remove('open');
       setEditorValue('');
       clearEmmetPreview();
+      hideDiff(); // v0.15.0
       document.documentElement.style.pointerEvents = 'auto';
       undockButton();
       // Al cerrar el panel se reanuda el modo inspección (si estaba activo)
@@ -942,6 +957,7 @@
       if (!fromNav) {
         navStack = buildNavStack(el);
         navIndex = navStack.length - 1;
+        currentIntraOverride = null; // v0.15.0
       }
       originalClasses = el.getAttribute('class') || '';
       currentFilePath = detectCurrentFile(el);
@@ -969,6 +985,7 @@
       refEl.textContent = shortLabel(el);
       infoMenu.classList.remove('open');
       clearEmmetPreview();
+      hideDiff(); // v0.15.0: al seleccionar otro elemento se descarta cualquier diff pendiente
 
       // ¿El elemento vive dentro de {{ range }}/{{ if }}/{{ with }}? (plantilla compartida:
       // no puede llevar data-dv estático; los textos/url/clases por instancia van en el .md)
@@ -981,7 +998,8 @@
           selector: currentSelector,
           index: currentIndex,
           matchCount: currentMatchCount, // v0.14.1
-          loopIndex: currentLoopIndex     // v0.14.1
+          loopIndex: currentLoopIndex,    // v0.14.1
+          ...(currentIntraOverride != null ? { intraIndex: currentIntraOverride } : {}) // v0.15.0
         })
       })
         .then(r => r.json())
@@ -998,7 +1016,24 @@
           currentInRange = !!j.inRange || !!currentLoop;
           if (currentLoop && currentLoop.expr) {
             // v0.14.1: elemento de un bucle resuelto a su plantilla — editar aplica a TODOS
-            inrangeEl.textContent = `Plantilla compartida de {{ range ${currentLoop.expr} }} — item ${currentLoop.index + 1} de ${currentLoop.count}. Al guardar, el cambio aplica a los ${currentLoop.count} elementos del bucle (${j.file || currentFilePath}).`;
+            // v0.15.0: si el item tiene varios hermanos idénticos (anchors con sus {{ … }}),
+            // un select permite elegir a mano QUÉ nodo de la plantilla se edita (prima sobre g%k)
+            const anchors = Array.isArray(currentLoop.anchors) ? currentLoop.anchors : null;
+            const baseTxt = `Plantilla compartida de {{ range ${currentLoop.expr} }} — item ${currentLoop.index + 1} de ${currentLoop.count}. Al guardar, el cambio aplica a los ${currentLoop.count} elementos del bucle (${j.file || currentFilePath}).`;
+            if (anchors && anchors.length > 1) {
+              const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              const opts = anchors.map(a => {
+                const label = `${a.tag}${a.tpls && a.tpls.length ? ' · ' + a.tpls.join(' ') : ''}`;
+                return `<option value="${a.intra}"${a.intra === currentLoop.intra ? ' selected' : ''}>${esc(label)} (${a.intra + 1}/${anchors.length})</option>`;
+              }).join('');
+              inrangeEl.innerHTML = esc(baseTxt) + `<br>Nodo de la plantilla: <select class="vi-select" id="vi-loop-anchor" style="width:auto;display:inline-block;margin-top:4px;max-width:100%">${opts}</select>`;
+              inrangeEl.querySelector('#vi-loop-anchor').addEventListener('change', (ev) => {
+                currentIntraOverride = Number(ev.target.value);
+                showToast('Anchor fijado: se editará el nodo ' + (Number(ev.target.value) + 1) + ' de la plantilla');
+              });
+            } else {
+              inrangeEl.textContent = baseTxt;
+            }
             inrangeEl.style.display = '';
             loopActionsEl.style.display = '';
           } else if (currentInRange) {
@@ -1145,6 +1180,7 @@
             newClasses: newClasses,
             matchCount: currentMatchCount, // v0.14.1
             loopIndex: currentLoopIndex,   // v0.14.1
+            ...(currentIntraOverride != null ? { intraIndex: currentIntraOverride } : {}), // v0.15.0
             ...(appendTpl ? { appendToTemplateClass: true } : {}) // v0.14.1
           })
         });
@@ -1251,6 +1287,7 @@
             index: currentIndex,
             matchCount: currentMatchCount, // v0.14.1
             loopIndex: currentLoopIndex,   // v0.14.1
+            ...(currentIntraOverride != null ? { intraIndex: currentIntraOverride } : {}), // v0.15.0
             classes: !!showClasses,
             format: 'html' // v0.14.0 (rama estructura-html): vista HTML plano; emmet sólo inline (líneas sueltas)
           })
@@ -1367,14 +1404,40 @@
       showToast('Previsualizado en vivo — "Aplicar" lo guarda en el layout');
     });
 
-    btnEmmetApply.addEventListener('click', async () => {
-      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
-      let html = structHtmlCache;
-      if (!html) {
-        html = await expandInlineClient(emmetInput.value);
-        if (html == null) return; // vacío o hubo error
-        structHtmlCache = html;
-      }
+    // v0.15.0: diff antes de aplicar — Aplicar primero hace dryRun y muestra el diff;
+    // con diff pendiente, Aplicar (o "Aplicar de verdad") confirma y escribe de verdad.
+    function renderDiffLines(text) {
+      const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return String(text || '').split('\n').map(l => {
+        if (l.startsWith('+')) return `<span class="add">${esc(l)}</span>`;
+        if (l.startsWith('-')) return `<span class="del">${esc(l)}</span>`;
+        return esc(l);
+      }).join('\n');
+    }
+    function showDiff(j) {
+      const blocks = [];
+      if (j.diff) blocks.push(`<div class="vi-block-title">${j.file}</div>` + renderDiffLines(j.diff));
+      if (j.mdDiff) blocks.push(`<div class="vi-block-title">${j.contentFile || 'content/'}</div>` + renderDiffLines(j.mdDiff));
+      diffEl.innerHTML = blocks.join('\n') || '(sin cambios)';
+      diffEl.style.display = 'block';
+      diffActionsEl.style.display = 'flex';
+      diffEl.scrollTop = 0;
+      if (j.warnings && j.warnings.length) showToast(j.warnings.join(' '), 'warn', 0);
+    }
+    function hideDiff() {
+      pendingApply = null;
+      diffEl.style.display = 'none';
+      diffActionsEl.style.display = 'none';
+      diffEl.innerHTML = '';
+    }
+    $('#vi-diff-cancel').addEventListener('click', hideDiff);
+    $('#vi-diff-ok').addEventListener('click', () => btnEmmetApply.click());
+
+    async function postStructureApply(dryRun) {
+      if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return null; }
+      const html = await expandInlineClient(emmetInput.value);
+      if (html == null) return null; // vacío o hubo error
+      structHtmlCache = html;
       try {
         const r = await fetch(BRIDGE_BASE + '/structure-apply', {
           method: 'POST',
@@ -1386,34 +1449,61 @@
             index: currentIndex,
             matchCount: currentMatchCount, // v0.14.1
             loopIndex: currentLoopIndex,   // v0.14.1
+            ...(currentIntraOverride != null ? { intraIndex: currentIntraOverride } : {}), // v0.15.0
             rootDv: structRootDv || undefined,
             html: emmetInput.value, // v0.14.0: vista HTML plano; las líneas emmet inline se expanden en el puente
-            contentFile: guessContentFile()
+            contentFile: guessContentFile(),
+            ...(dryRun ? { dryRun: true } : {}) // v0.15.0: primero diff, nada escrito
           })
         });
-        const j = await r.json();
-        if (r.ok && j.ok) {
-          const parts = [];
-          parts.push(j.deleted ? 'Sección eliminada de ' + (j.file || currentFilePath) : 'Estructura aplicada en ' + (j.file || currentFilePath));
-          if (j.assignedDvs && j.assignedDvs.length) parts.push('data-dv nuevo: ' + j.assignedDvs.join(', '));
-          if (j.insertedVars && j.insertedVars.length) parts.push('añadidas al .md: ' + j.insertedVars.join(', '));
-          if (j.loop && j.loop.expr) parts.push(`plantilla de {{ range ${j.loop.expr} }}: afecta a los ${j.loop.count} elementos del bucle`); // v0.14.1
-          else if (j.inRange) parts.push('afecta a toda la plantilla compartida ({{ range }})');
-          showToast(parts.join(' · ') + ' — Hugo recarga solo', 'vi-toast success');
-          clearEmmetPreview();
-          loadStructure(emmetClassesChk.checked); // refrescar el editor con lo que quedó en disco
-        } else {
-          showToast('Error: ' + (j.error || 'desconocido') + (j.hint ? ' — ' + j.hint : ''), 'warn', 5000); // v0.13.10
-        }
+        return { status: r.status, body: await r.json() };
       } catch (err) {
         showToast('No se pudo contactar con el puente (puerto 3000)');
         console.error(err);
+        return null;
       }
+    }
+
+    function onApplyOk(j) {
+      const parts = [];
+      parts.push(j.deleted ? 'Sección eliminada de ' + (j.file || currentFilePath) : 'Estructura aplicada en ' + (j.file || currentFilePath));
+      if (j.assignedDvs && j.assignedDvs.length) parts.push('data-dv nuevo: ' + j.assignedDvs.join(', '));
+      if (j.insertedVars && j.insertedVars.length) parts.push('añadidas al .md: ' + j.insertedVars.join(', '));
+      if (j.loop && j.loop.expr) parts.push(`plantilla de {{ range ${j.loop.expr} }}: afecta a los ${j.loop.count} elementos del bucle`); // v0.14.1
+      else if (j.inRange) parts.push('afecta a toda la plantilla compartida ({{ range }})');
+      if (j.warnings && j.warnings.length) showToast(j.warnings.join(' '), 'warn', 0);
+      showToast(parts.join(' · ') + ' — Hugo recarga solo', 'vi-toast success');
+      hideDiff(); // v0.15.0
+      clearEmmetPreview();
+      loadStructure(emmetClassesChk.checked); // refrescar el editor con lo que quedó en disco
+    }
+
+    btnEmmetApply.addEventListener('click', async () => {
+      // v0.15.0: con diff pendiente, el botón confirma la escritura real
+      if (pendingApply) {
+        const res = await postStructureApply(false);
+        if (!res) return;
+        if (res.status === 200 && res.body.ok) onApplyOk(res.body);
+        else showToast('Error: ' + (res.body.error || 'desconocido') + (res.body.hint ? ' — ' + res.body.hint : ''), 'warn', 5000);
+        return;
+      }
+      // primer paso: dryRun → mostrar el diff (nada se escribe todavía)
+      const res = await postStructureApply(true);
+      if (!res) return;
+      const j = res.body;
+      if (res.status !== 200 || !j.ok || !j.dryRun) {
+        showToast('Error: ' + (j.error || 'desconocido') + (j.hint ? ' — ' + j.hint : ''), 'warn', 5000);
+        return;
+      }
+      pendingApply = { html: emmetInput.value };
+      showDiff(j);
+      showToast('Diff listo — nada escrito todavía; revisa y pulsa "Aplicar de verdad"');
     });
 
     emmetInput.addEventListener('input', () => {
       emmetDirty = emmetInput.value !== structLoadedText;
       if (structPreviewNodes.length || structHtmlCache) clearEmmetPreview();
+      if (pendingApply) hideDiff(); // v0.15.0: editar tras el diff descarta la propuesta pendiente
     });
 
     // Toggle "clases": recarga la estructura con/sin clases; si hay edición pendiente, avisa y no recarga

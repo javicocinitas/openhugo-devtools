@@ -1,5 +1,12 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-22 — Estructura segura (v0.15.0): anchors semánticos en bucles + diff antes de aplicar
+- **Decisión:** dentro de un `{{ range }}` no puede haber `data-dv` (se repetiría en el DOM), así que la identidad de un nodo del bucle es doble: automática por posición (`g % k`, v0.14.6) y **semántica por contenido** — `loop.anchors` lista los nodos de la plantilla con sus `{{ … }}` (`{{ .bio }}`, `{{ .imagen }}`…) y el panel permite elegir uno a mano (`intraIndex`), que prima sobre la posición. El contenido es la identidad más estable que existe en Hugo (el campo define el nodo).
+- **Decisión:** `POST /structure-apply` con `dryRun: true` calcula el resultado con TODAS las guardas pero no escribe; devuelve `diff`/`mdDiff` (LCS por líneas con 1 línea de contexto). El panel muestra el diff y sólo «Aplicar de verdad» escribe. Antes de v0.15.0 el apply escribía directo (con render check + revert desde v0.13.14, pero sin ver el diff).
+- **Decisión (flujo):** dentro de un `{{ range }}`, la edición de estructura (envolver/mover/borrar) se hace en la pestaña Estructura sobre la plantilla; los estilos por instancia van al `.md`; las clases de plantilla se dan clicando el nodo ya anclado. Fuera de bucles, `data-dv` sigue siendo la identidad estable.
+- **Motivo:** el usuario perdió estilos al envolver nodos en un div nuevo dentro del bucle de fisios (la posición pura es frágil ante cambios de la plantilla); con anchors + diff + estructura-en-pestaña el flujo es auditable antes de escribir.
+- **Consecuencia:** v0.15.0. Tests: 149 en verde. E2E curl sobre osteo OK (anchors, intraIndex override, dryRun intacto).
+
 ## 2026-12-22 — Índice global del DOM → (item, posición dentro de la plantilla) dentro de un bucle (v0.14.6)
 - **Decisión:** con bucle activo, `k` = matches de la variante del selector **sin `:nth-child`** dentro del bloque `{{ range }}` del archivo (= matches por item). El índice global `g` (`loopIndex`) se reparte en `intra = g % k` (para el `eq()` que elige el nodo de la plantilla) e `item = floor(g/k)`; `loop.count = matchCount / k`. Si la variante ganadora conserva un `:nth-child(1)` y no matchea con `intra`, se reintenta con la variante sin nth.
 - **Motivo:** caso real en osteo (fisios.html): dos `<div>` hermanos dentro del `<article>` del range; al seleccionar el segundo en la web y guardar, `eq(0)` escribía siempre en el primero (el de la imagen). El `:nth-child` del DOM es posicional global y no existe en el código; el orden dentro del item, sí.

@@ -407,11 +407,18 @@ test('v0.14.6 findLoopTarget: dos <div> hermanos en la plantilla — g%k elige e
   const t1 = findLoopTarget(layouts, idx, FIS_SEL, 0, 6, 3);
   assert.ok(t1 && t1.node);
   assert.strictEqual(t1.node.attribs.class, undefined, 'segundo div: sin class');
-  assert.deepStrictEqual(t1.loop, { expr: '$f.miembros', index: 1, count: 3 });
+  assert.strictEqual(t1.loop.expr, '$f.miembros');
+  assert.strictEqual(t1.loop.index, 1);
+  assert.strictEqual(t1.loop.count, 3);
+  assert.strictEqual(t1.loop.intra, 1, 'v0.15.0: intra dentro de la plantilla');
+  // v0.15.0: anchors semánticos del item (las {{ … }} de cada hermano)
+  assert.strictEqual(t1.loop.anchors.length, 2);
+  assert.ok(t1.loop.anchors[0].tpls.some(t => t.includes('.imagen')), 'anchor 0 = div de la imagen ({{ .imagen }})');
+  assert.ok(t1.loop.anchors[1].tpls.some(t => t.includes('.bio')), 'anchor 1 = div nuevo ({{ .nombre }}…{{ .bio }})');
   // g=2 → item 1, intra 0 → primer <div class="p-6">
   const t0 = findLoopTarget(layouts, idx, FIS_SEL, 0, 6, 2);
   assert.strictEqual(t0.node.attribs.class, 'p-6');
-  assert.deepStrictEqual(t0.loop, { expr: '$f.miembros', index: 1, count: 3 });
+  assert.strictEqual(t0.loop.intra, 0);
   // g=0 → item 0, intra 0
   const t00 = findLoopTarget(layouts, idx, FIS_SEL, 0, 6, 0);
   assert.strictEqual(t00.node.attribs.class, 'p-6');
@@ -421,7 +428,11 @@ test('v0.14.6 findLoopTarget: dos <div> hermanos en la plantilla — g%k elige e
   // k se cuenta sin nth (2 por item) → loop coherente aunque la variante ganadora tenga nth
   const tNth1 = findLoopTarget(layouts, idx, FIS_SEL.replace('article > div', 'article:nth-child(2) > div:nth-child(1)'), 0, 6, 2);
   assert.strictEqual(tNth1.node.attribs.class, 'p-6', 'primer div del item 1');
-  assert.deepStrictEqual(tNth1.loop, { expr: '$f.miembros', index: 1, count: 3 });
+  assert.strictEqual(tNth1.loop.index, 1);
+  // v0.15.0: intraOverride (elegido a mano en el panel) prima sobre g%k — g=0 pero intra=1 → segundo div
+  const tOv = findLoopTarget(layouts, idx, FIS_SEL, 0, 6, 0, 1);
+  assert.strictEqual(tOv.node.attribs.class, undefined, 'con intraOverride=1 y g=0 igualmente pilla el segundo div');
+  assert.strictEqual(tOv.loop.intra, 1);
 });
 
 test('v0.14.6 E2E /save: las clases del segundo <div> del item van al segundo <div> de la plantilla, no al de la imagen', async () => {

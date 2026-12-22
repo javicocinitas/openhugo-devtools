@@ -2,6 +2,17 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.15.0] - 2026-12-22 — Estructura segura: anchors semánticos en bucles + diff antes de aplicar
+
+### Añadido
+- **Anchors semánticos dentro de `{{ range }}`:** cuando la plantilla del bucle tiene varios hermanos idénticos (mismo selector base), la respuesta lleva `loop.anchors = [{ intra, tag, tpls: ["{{ .campo }}" …] }]` y `loop.intra`. El panel muestra un **select** en el aviso de bucle para elegir a mano qué nodo de la plantilla se edita (etiquetado con sus `{{ … }}`); se envía como `intraIndex` y **prima sobre el automático `g % k`** (v0.14.6). Dentro de un bucle, la identidad estable de un nodo es su contenido (`{{ .campo }}`), no su posición.
+- **Diff antes de aplicar:** `POST /structure-apply` con `dryRun: true` calcula todo (mismas guardas: plantillas balanceadas, dv, .md validado) pero **no escribe nada** y devuelve `diff` (y `mdDiff`) línea a línea (`-`/`+`, LCS con 1 línea de contexto; `lineDiff` exportada). El panel muestra el diff coloreado con **Aplicar de verdad / Descartar**; con diff pendiente, Aplicar o ⌘S confirman la escritura real.
+- **Regla de flujo documentada:** dentro de un `{{ range }}`, los cambios de estructura (envolver/mover/borrar nodos) se hacen en la pestaña **Estructura** sobre la plantilla del bucle (splice quirúrgico + diff + render check + revert, v0.13.14); las clases de plantilla se dan clicando el nodo (con anchors); los datos por instancia van al `.md`.
+
+### Tests
+- 3 nuevos: `lineDiff` (LCS + contexto), E2E dryRun (no escribe + diff correcto + apply real escribe), cliente servido (`dryRun`/`vi-diff`/`vi-loop-anchor`/`intraIndex`) y `findLoopTarget` con anchors + `intraOverride`. **149 en verde.**
+- E2E curl sobre osteo: `/locate` del segundo div de fisios devuelve anchors (`{{ .imagen }}` / `{{ .nombre }}…{{ .bio }}`); `intraIndex=0` fuerza el primer div; dryRun devuelve diff y deja el archivo intacto.
+
 ## [0.14.6] - 2026-12-22 — Dentro de un `{{ range }}`, el índice global del DOM se reparte en item + posición dentro de la plantilla
 
 ### Corregido

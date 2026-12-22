@@ -359,19 +359,34 @@ function locateInHtml(html, selector, index, opts) {
  * (g % k): el :nth-child del DOM no existe en el código, pero la posición relativa dentro
  * del item sí distingue hermanos idénticos de la plantilla (dos <div> en el article).
  */
-function countVariantInRange(html, variant) {
-  let k = 0;
+/**
+ * v0.15.0: matches de `variant` dentro de un bloque {{ range }}/{{ with }} del archivo,
+ * en orden, con su índice intra-plantilla (0..k-1), tag y las {{ … }} que contiene el nodo.
+ * Sirven de "anchors" semánticos: dentro de un bucle la identidad estable de un nodo es su
+ * contenido (p. ej. {{ .bio }}), no su posición.
+ */
+function listVariantInRange(html, variant) {
+  const out = [];
   try {
     const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
     const tRanges = templateRanges(html);
     $(variant).each((_, node) => {
-      const loc = node.sourceCodeLocation && node.sourceCodeLocation.startTag;
-      if (!loc) return;
-      if (offsetInRanges(tRanges, loc.startOffset)) return; // dentro de {{ … }}: no es HTML real
-      if (isInRange(html, loc.startOffset)) k++;
+      const loc = node.sourceCodeLocation;
+      const startTag = loc && loc.startTag;
+      if (!startTag) return;
+      if (offsetInRanges(tRanges, startTag.startOffset)) return; // dentro de {{ … }}: no es HTML real
+      if (!isInRange(html, startTag.startOffset)) return;
+      const end = (loc.endOffset != null) ? loc.endOffset : (loc.endTag ? loc.endTag.endOffset : startTag.endOffset);
+      const seg = html.slice(startTag.startOffset, Math.max(end, startTag.endOffset));
+      const tpls = [...seg.matchAll(/\{\{-?[\s\S]*?-?\}\}/g)].map(m => m[0].replace(/\s+/g, ' ').trim());
+      out.push({ intra: out.length, tag: (node.tagName || '').toLowerCase(), tpls, node });
     });
-  } catch { /* selector inválido: k=0 */ }
-  return k;
+  } catch { /* selector inválido: lista vacía */ }
+  return out;
+}
+
+function countVariantInRange(html, variant) {
+  return listVariantInRange(html, variant).length;
 }
 
 /**
@@ -418,26 +433,28 @@ function locateLoopInPage(layoutsDir, pageCandidates, selector, index, rangeCall
  * invocado dentro de uno. Devuelve { file, html, node, usedSelector, inRange:true,
  * loop:{ expr, index, count } } o null si no hay ninguna plantilla de bucle.
  */
-function findLoopTarget(layoutsDir, absPath, selector, index, matchCount, loopIndex) {
+function findLoopTarget(layoutsDir, absPath, selector, index, matchCount, loopIndex, intraOverride) {
   const pageCandidates = pageLayoutCandidates(layoutsDir, absPath);
   const callers = partialRangeCallers(layoutsDir, pageCandidates);
   const hit = locateLoopInPage(layoutsDir, pageCandidates, selector, index, callers);
   if (!hit) return null;
   if (hit.ambiguous) return { loopAmbiguous: hit.ambiguous }; // varios bucles matchean la misma variante
   // v0.14.6: índice global del DOM (g = loopIndex) → (item, posición dentro de la plantilla).
-  // k = matches de la variante ganadora dentro del {{ range }} del archivo (= por item).
-  // Antes eq(index=0) pillaba SIEMPRE el primer hermano idéntico de la plantilla
-  // (caso real: dos <div> en el article de fisios → las clases se iban al de la imagen).
+  // k = matches de la variante sin nth dentro del {{ range }} del archivo (= por item).
+  // v0.15.0: intraOverride (el panel lo manda cuando el usuario elige un anchor a mano)
+  // prima sobre g % k; se devuelve loop.anchors con los {{ … }} de cada nodo del item.
   const g = Number.isInteger(loopIndex) ? loopIndex : (Number.isInteger(index) ? index : 0);
-  // k se cuenta sobre la variante SIN nth (matches por item en la plantilla), no sobre la
-  // variante ganadora (ésta puede conservar un :nth-child(1) y tener un solo match).
   const noNthVariant = hit.found.usedSelector.replace(/:nth-child\(\d+\)/g, '');
-  const k = countVariantInRange(hit.html, noNthVariant);
+  const inRangeList = listVariantInRange(hit.html, noNthVariant);
+  const k = inRangeList.length;
   let node = hit.found.node;
   let itemIndex = g;
   let itemCount = matchCount;
+  let intra = 0;
   if (k > 1) {
-    const intra = ((g % k) + k) % k;
+    intra = Number.isInteger(intraOverride)
+      ? Math.min(Math.max(intraOverride, 0), k - 1)
+      : ((g % k) + k) % k;
     itemIndex = Math.floor(g / k);
     itemCount = Math.max(1, Math.round(matchCount / k));
     let refind = locateInHtml(hit.html, hit.found.usedSelector, intra, {
@@ -454,13 +471,20 @@ function findLoopTarget(layoutsDir, absPath, selector, index, matchCount, loopIn
     }
     if (refind && refind.node) node = refind.node;
   }
+  const loop = { expr: hit.found.loopExpr, index: itemIndex, count: itemCount };
+  if (k > 1) {
+    // v0.15.0: dentro del bucle con hermanos idénticos, exponer el intra elegido y los
+    // anchors semánticos ({{ … }}) de cada nodo del item para que el panel los muestre
+    loop.intra = intra;
+    loop.anchors = inRangeList.map(a => ({ intra: a.intra, tag: a.tag, tpls: a.tpls }));
+  }
   return {
     file: hit.file,
     html: hit.html,
     node,
     usedSelector: hit.found.usedSelector,
     inRange: true,
-    loop: { expr: hit.found.loopExpr, index: itemIndex, count: itemCount }
+    loop
   };
 }
 
@@ -1039,7 +1063,10 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         const noNthVariant = found.usedSelector.replace(/:nth-child\(\d+\)/g, '');
         const k = countVariantInRange(html, noNthVariant);
         if (k > 1) {
-          const intra = ((loopG % k) + k) % k;
+          // v0.15.0: intraIndex (elegido a mano en el panel) prima sobre g % k
+          const intra = Number.isInteger(body.intraIndex)
+            ? Math.min(Math.max(body.intraIndex, 0), k - 1)
+            : ((loopG % k) + k) % k;
           let refind = locateInHtml(html, cleanSelector, intra, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: loopPre.found.usedSelector });
           if ((!refind || !refind.node) && noNthVariant !== loopPre.found.usedSelector) {
             refind = locateInHtml(html, cleanSelector, intra, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: noNthVariant });
@@ -1280,7 +1307,7 @@ function handleComponents(req, res, layoutsDir, componentsCss) {
 /* Localización compartida (archivo pedido primero, luego layouts/**)  */
 /* ------------------------------------------------------------------ */
 
-function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, matchCount, loopIndex) {
+function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, matchCount, loopIndex, intraIndex) {
   const absPath = resolveLayoutFile(filePath, layoutsDir);
   if (!absPath || !fs.existsSync(absPath)) {
     return { error: `Archivo de layout no encontrado: ${filePath}`, status: 404 };
@@ -1303,7 +1330,7 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, m
     && cleanSelector && cleanSelector !== 'body' && cleanSelector !== 'html';
   let loopAmbiguousFiles = null;
   if (loopHint) {
-    const loopTarget = findLoopTarget(layoutsDir, absPath, cleanSelector, idx, Number(matchCount), loopIndex);
+    const loopTarget = findLoopTarget(layoutsDir, absPath, cleanSelector, idx, Number(matchCount), loopIndex, intraIndex);
     if (loopTarget && loopTarget.loopAmbiguous) {
       loopAmbiguousFiles = loopTarget.loopAmbiguous.map(f => path.relative(layoutsDir, f).split(path.sep).join('/'));
       if (forWrite) {
@@ -1478,7 +1505,7 @@ async function handleAssignId(req, res, layoutsDir) {
   }
 
   // v0.14.1: matchCount/loopIndex para preferir la plantilla del bucle si el DOM tiene varios
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined, Number.isInteger(body.intraIndex) ? body.intraIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   const relFile = path.relative(layoutsDir, target.file).split(path.sep).join('/');
@@ -1583,7 +1610,7 @@ async function handleLocate(req, res, layoutsDir) {
 
   const matchCount = Number(body.matchCount || 1); // v0.14.1: cuántos elementos matchean el selector en el DOM
   const loopIndex = Number.isInteger(body.loopIndex) ? body.loopIndex : undefined; // v0.14.1
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false, matchCount, loopIndex);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false, matchCount, loopIndex, Number.isInteger(body.intraIndex) ? body.intraIndex : undefined);
   // v0.13.8 (issue #5): /locate es de sólo lectura — si el match cae dentro de {{ … }}
   // (assets vía partial) se avisa con fromTemplate en vez de devolver el archivo falso
   if (target.fromTemplate) {
@@ -1630,7 +1657,7 @@ async function handleDelete(req, res, layoutsDir) {
   }
 
   // v0.14.1: matchCount/loopIndex para preferir la plantilla del bucle si el DOM tiene varios
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined, Number.isInteger(body.intraIndex) ? body.intraIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -1694,7 +1721,7 @@ async function handleInsertHtml(req, res, layoutsDir) {
   }
 
   // v0.14.1: matchCount/loopIndex para preferir la plantilla del bucle si el DOM tiene varios
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, Number(body.matchCount || 1), Number.isInteger(body.loopIndex) ? body.loopIndex : undefined, Number.isInteger(body.intraIndex) ? body.intraIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   // El bloque nuevo recibe data-dv automático (raíz del fragmento) para poder
@@ -1925,7 +1952,7 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
 
   const matchCount = Number(body.matchCount || 1); // v0.14.1: para preferir la plantilla del bucle
   const loopIndex = Number.isInteger(body.loopIndex) ? body.loopIndex : undefined; // v0.14.1
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false, matchCount, loopIndex);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, false, matchCount, loopIndex, Number.isInteger(body.intraIndex) ? body.intraIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -2005,6 +2032,53 @@ async function handleStructure(req, res, layoutsDir, emmetSnippets, emmetVars) {
 }
 
 /* ------------------------------------------------------------------ */
+/**
+ * v0.15.0: diff por líneas (LCS) entre dos textos, con 1 línea de contexto alrededor
+ * de cada bloque cambiado ("  …" entre medias). Para el dryRun de /structure-apply.
+ */
+function lineDiff(a, b) {
+  const A = String(a == null ? '' : a).split('\n');
+  const B = String(b == null ? '' : b).split('\n');
+  const n = A.length, m = B.length;
+  if (n === 0 && m === 0) return '';
+  if (A.join('\n') === B.join('\n')) return '';
+  if ((n + 1) * (m + 1) > 4000000) {
+    // guarda para textos enormes: diff trivial
+    return A.map(l => '- ' + l).concat(B.map(l => '+ ' + l)).join('\n');
+  }
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const raw = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { raw.push({ t: ' ', l: A[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { raw.push({ t: '-', l: A[i] }); i++; }
+    else { raw.push({ t: '+', l: B[j] }); j++; }
+  }
+  while (i < n) { raw.push({ t: '-', l: A[i] }); i++; }
+  while (j < m) { raw.push({ t: '+', l: B[j] }); j++; }
+  // comprimir: fuera de los bloques cambiados, conservar sólo 1 línea de contexto
+  const changed = raw.map(r => r.t !== ' ');
+  const out = [];
+  let prevKept = false;
+  for (let idx = 0; idx < raw.length; idx++) {
+    const isChange = changed[idx];
+    const nearChange = changed[idx - 1] || changed[idx + 1];
+    if (isChange || nearChange) {
+      out.push(raw[idx].t + ' ' + raw[idx].l);
+      prevKept = true;
+    } else if (prevKept) {
+      out.push('  …');
+      prevKept = false;
+    }
+  }
+  return out.join('\n');
+}
+
 /* Endpoint POST /structure-apply                                      */
 /*                                                                    */
 /* Reemplaza la sección del layout por el emmet editado (splice del     */
@@ -2033,7 +2107,7 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
 
   const matchCount = Number(body.matchCount || 1); // v0.14.1: para preferir la plantilla del bucle
   const loopIndex = Number.isInteger(body.loopIndex) ? body.loopIndex : undefined; // v0.14.1
-  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, matchCount, loopIndex);
+  const target = findLayoutTarget(layoutsDir, filePath, selector, index, hasDv ? String(dv) : null, true, matchCount, loopIndex, Number.isInteger(body.intraIndex) ? body.intraIndex : undefined);
   if (target.error) return sendJson(res, target.status, { ok: false, error: target.error, ...targetExtra(target) });
 
   if (target.rootTag) {
@@ -2194,6 +2268,27 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     if (!mdResult.ok) return sendJson(res, 400, { ok: false, error: 'No se pudo actualizar el .md: ' + mdResult.error });
     const v = validateMarkdown(mdResult.md);
     if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  }
+
+  // v0.15.0: dryRun — se calcula TODO (guardas incluidas: plantillas balanceadas, dv,
+  // .md validado) pero NO se escribe nada; se devuelve el diff para que el panel lo
+  // muestre antes de confirmar.
+  if (body.dryRun === true) {
+    return sendJson(res, 200, {
+      ok: true,
+      dryRun: true,
+      file: relFile,
+      deleted,
+      assignedDvs,
+      insertedVars: mdResult ? mdResult.inserted : [],
+      unusedVars: mdResult ? mdResult.unused : [],
+      mdSkippedInRange,
+      inRange,
+      loop: target.loop || null,
+      warnings,
+      diff: lineDiff(target.html, output),
+      mdDiff: mdResult ? lineDiff(mdPrevContent == null ? '' : mdPrevContent, mdResult.md) : null
+    });
   }
 
   // Escribir: primero el layout, luego el .md (ya validado)
@@ -2452,6 +2547,8 @@ module.exports = {
   findLoopTarget, // v0.14.1
   locateLoopInPage, // v0.14.1
   countVariantInRange, // v0.14.6
+  listVariantInRange, // v0.15.0
+  lineDiff, // v0.15.0
   locateByDvId,
   locateByDvInFile,
   templateRanges,

@@ -290,6 +290,21 @@ test('cliente v0.14.0: pestaña Estructura en HTML plano (format html, Tab expan
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
+test('cliente v0.15.0: diff antes de aplicar (dryRun + vi-diff + confirmar) y select de anchors en el bucle (vi-loop-anchor + intraIndex)', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('dryRun: true'), 'el apply envía dryRun primero (nada escrito)');
+  assert.ok(text.includes('pendingApply'), 'estado de diff pendiente en el panel');
+  assert.ok(text.includes('vi-diff'), 'bloque de diff en la pestaña Estructura');
+  assert.ok(text.includes('vi-diff-ok'), 'botón "Aplicar de verdad"');
+  assert.ok(text.includes('vi-diff-cancel'), 'botón Descartar');
+  assert.ok(text.includes('vi-loop-anchor'), 'select para elegir el nodo de la plantilla por su {{ … }}');
+  assert.ok(text.includes('intraIndex: currentIntraOverride'), 'los payloads llevan intraIndex cuando hay override');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
 /* ---------------- harness sobre los layouts reales de osteo ---------------- */
 
 test('harness osteo: round-trip HTML plano de todas las secciones reales (semánticamente idéntico)', { skip: !fs.existsSync(OSTEO) }, () => {
@@ -320,4 +335,46 @@ test('harness osteo: round-trip HTML plano de todas las secciones reales (semán
   }
   assert.ok(total >= 5, `se probaron ${total} secciones de osteo`);
   assert.strictEqual(ok, total, `fallaron: ${fallos.join(', ')}`);
+});
+
+/* ---------------- v0.15.0: lineDiff + dryRun de /structure-apply ---------------- */
+
+test('v0.15.0 lineDiff: LCS por líneas con contexto comprimido', () => {
+  const { lineDiff } = require('../src/bridge.js');
+  assert.strictEqual(lineDiff('x\ny', 'x\ny'), '', 'idénticos → vacío');
+  const d = lineDiff('a\nb\nc\nd\ne', 'a\nX\nc\nd\ne');
+  assert.ok(d.includes('- b'), 'línea quitada marcada con -');
+  assert.ok(d.includes('+ X'), 'línea puesta marcada con +');
+  assert.ok(d.includes('  a') && d.includes('  c'), '1 línea de contexto alrededor del cambio');
+  assert.ok(d.includes('…'), 'el resto sin cambios se comprime con …');
+  assert.ok(!d.includes('- a') && !d.includes('- c'), 'las líneas iguales no salen con -');
+});
+
+test('v0.15.0 E2E /structure-apply dryRun: devuelve diff y NO escribe; apply real escribe', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const file = path.join(dir, 'layouts', 'partials', 'lista.html');
+  const original = fs.readFileSync(file, 'utf8');
+  try {
+    const s = await post(base, '/structure', { filePath: 'layouts/partials/lista.html', dv: '30', format: 'html' });
+    const editado = s.body.htmlView.replace('<p>· {{ . }}</p>', '<p>· {{ . }}</p>\n  <p>nuevo {{ .extra }}</p>');
+    // dryRun: no escribe
+    const rd = await post(base, '/structure-apply', {
+      filePath: 'layouts/partials/lista.html', dv: '30', rootDv: '30',
+      html: editado, classes: false, contentFile: 'content/_index.md', dryRun: true
+    });
+    assert.strictEqual(rd.status, 200, JSON.stringify(rd.body));
+    assert.strictEqual(rd.body.ok, true);
+    assert.strictEqual(rd.body.dryRun, true);
+    assert.ok(typeof rd.body.diff === 'string' && rd.body.diff.includes('+'), 'diff con líneas +');
+    assert.ok(rd.body.diff.includes('nuevo {{ .extra }}'), 'el diff muestra el nodo nuevo');
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), original, 'dryRun NO toca el archivo');
+    // apply real: escribe
+    const rr = await post(base, '/structure-apply', {
+      filePath: 'layouts/partials/lista.html', dv: '30', rootDv: '30',
+      html: editado, classes: false, contentFile: 'content/_index.md'
+    });
+    assert.strictEqual(rr.status, 200, JSON.stringify(rr.body));
+    assert.ok(fs.readFileSync(file, 'utf8').includes('nuevo {{ .extra }}'), 'apply real sí escribe');
+  } finally { server.closeAllConnections && server.closeAllConnections(); server.close(); }
 });
