@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-22 — ↓ explora al primer hijo cuando el stack llega a su final (v0.14.5)
+- **Decisión:** `navStack` era sólo la cadena de ancestros del clic, así que ↓ no podía "entrar" en los hijos (caso real: clic en el `<section>` → ↑ subía bien a main/body, pero ↓ se quedaba en el section). Ahora, si `navIndex` está al final y se pulsa ↓, se hace `navStack.push(primerHijoElemento)` (el primero de `children` que no pertenezca al host del inspector) y se selecciona; ↑ deshace y vuelve al padre, ↓ repite ese hijo. Sin hijos, ↓ no hace nada.
+- **Motivo:** el usuario necesitaba bajar a los hijos para estilarlos aunque hubiera clicado en un contenedor.
+- **Consecuencia:** v0.14.5. E2E en Chromium real sobre osteo (clic en `main > section`, ↑ a body, ↓ explora main → section → div → h1).
+
 ## 2026-12-22 — Navegación padre/hijo con ↑/↓ y `<body>` seleccionable (v0.14.4)
 - **Decisión:** con el panel abierto, ↑ sube al padre y ↓ vuelve al hijo sobre un stack de ancestros (`navStack = [body, …, elemento]`, construido al clicar y sin cruzar el host del shadow DOM ni los overlays). Al navegar (`fromNav`) no se reconstruye el stack, no se fuerza el foco al editor y no se cambia de pestaña.
 - **Decisión:** `<body>` pasa a ser resaltable y seleccionable (el overlay antes lo ocultaba explícitamente y el clic siempre aterrizaba en un hijo); `<html>` queda fuera de la UI. El puente ya editaba `body`/`html` por regex (v0.10.0) y `detectCurrentFile` mapea `BODY` → `layouts/_default/baseof.html`, así que el cambio es 100% de cliente.

@@ -8,6 +8,7 @@
  * v0.14.4: con el panel abierto, ↑ sube al elemento padre y ↓ vuelve al hijo
  * (hasta <body>, que también se puede seleccionar y estilar — cae en baseof.html);
  * dentro de los editores del panel, ⌥+↑ / ⌥+↓ (las flechas solas mueven el caret).
+ * v0.14.5: ↓ al final del camino del clic baja al primer hijo elemento (explora abajo).
  */
 
 (function () {
@@ -1632,6 +1633,8 @@
         }
       }
       // v0.14.4: ↑ sube al padre, ↓ vuelve al hijo (sobre navStack, hasta <body>).
+      // v0.14.5: al llegar al final del stack, ↓ baja al PRIMER HIJO elemento (el stack
+      // crece con push, así que luego ↑ vuelve al padre y ↓ repite ese hijo).
       // Sólo con el panel abierto. Si el foco está dentro de un editor del panel
       // (textarea/input), las flechas solas mueven el caret: ahí se navega con ⌥+↑/⌥+↓.
       if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
@@ -1639,8 +1642,17 @@
         const ae = shadow.getRootNode().activeElement;
         const inEditor = !!(ae && panelEl.contains(ae) && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT'));
         if (!(e.altKey || !inEditor)) return; // con ⌥ siempre navega; sin ⌥, sólo fuera del editor
-        const next = navIndex + (e.code === 'ArrowUp' ? -1 : 1);
-        if (next < 0 || next >= navStack.length) return; // en <body> ya no se sube; en la hoja no se baja
+        const up = e.code === 'ArrowUp';
+        let next = navIndex + (up ? -1 : 1);
+        if (up && next < 0) return; // en <body> ya no se sube (html queda fuera)
+        if (!up && next >= navStack.length) {
+          // hoja del stack: explorar hacia abajo al primer hijo elemento
+          const cur = navStack[navIndex];
+          const child = Array.from(cur.children || []).find(c => !(host && host.contains(c)));
+          if (!child) return; // sin hijos: no se baja más
+          navStack.push(child);
+          next = navStack.length - 1;
+        }
         e.preventDefault();
         navIndex = next;
         openInspector(navStack[navIndex], { fromNav: true });

@@ -1037,6 +1037,7 @@ test('GET /visual-inspector.js v0.14.4: ↑/↓ navegan padre/hijo (navStack) y 
   assert.ok(text.includes("e.target === document.documentElement) return"), 'clic en <html> ignorado; <body> sí se puede clicar');
   assert.ok(text.includes('el === document.documentElement'), 'el overlay sólo excluye <html> (v0.14.4)');
   assert.ok(!text.includes('el === document.body || el === document.documentElement'), 'ya no se oculta <body> del resaltado (v0.14.4)');
+  assert.ok(text.includes('navStack.push(child)'), 'v0.14.5: ↓ al final del stack baja al primer hijo elemento (explora hacia abajo)');
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 

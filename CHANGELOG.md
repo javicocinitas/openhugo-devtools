@@ -2,6 +2,15 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.14.5] - 2026-12-22 — ↓ explora hacia abajo: al final del camino del clic baja al primer hijo
+
+### Corregido
+- **↓ en la hoja del stack:** antes ↓ sólo recorría la cadena de ancestros del elemento clicado; si se había clicado en un contenedor (p. ej. el `<section>`), ↓ no bajaba a los hijos (se quedaba repitiendo el último). Ahora, al llegar al final de `navStack`, ↓ hace `push` del **primer hijo elemento** (que no sea del host del inspector) y sigue bajando; ↑ vuelve al padre y ↓ repite ese hijo. En `<body>`, ↑ sigue sin subir (`<html>` fuera).
+
+### Tests
+- 1 aserción nueva en el test del cliente servido (`navStack.push(child)`). **144 en verde.**
+- E2E en Chromium real sobre osteo: clic en `main > section` → ↑ hasta `body` → ↓ baja `main → section → div → h1…` explorando hijos.
+
 ## [0.14.4] - 2026-12-22 — Navegación padre/hijo con ↑/↓ y `<body>` seleccionable
 
 ### Añadido
