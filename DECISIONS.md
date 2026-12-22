@@ -1,5 +1,10 @@
 # DECISIONS — registro de decisiones técnicas (ADR ligero)
 
+## 2026-12-22 — Índice global del DOM → (item, posición dentro de la plantilla) dentro de un bucle (v0.14.6)
+- **Decisión:** con bucle activo, `k` = matches de la variante del selector **sin `:nth-child`** dentro del bloque `{{ range }}` del archivo (= matches por item). El índice global `g` (`loopIndex`) se reparte en `intra = g % k` (para el `eq()` que elige el nodo de la plantilla) e `item = floor(g/k)`; `loop.count = matchCount / k`. Si la variante ganadora conserva un `:nth-child(1)` y no matchea con `intra`, se reintenta con la variante sin nth.
+- **Motivo:** caso real en osteo (fisios.html): dos `<div>` hermanos dentro del `<article>` del range; al seleccionar el segundo en la web y guardar, `eq(0)` escribía siempre en el primero (el de la imagen). El `:nth-child` del DOM es posicional global y no existe en el código; el orden dentro del item, sí.
+- **Consecuencia:** v0.14.6. Tests: 146 en verde (2 nuevos con fixture tipo fisios). E2E curl sobre osteo: `loopIndex=3` → segundo `<div>` + `loop{index:1,count:3}`; `loopIndex=2` con `:nth-child(1)` → `<div class="p-6">` + mismo loop.
+
 ## 2026-12-22 — ↓ explora al primer hijo cuando el stack llega a su final (v0.14.5)
 - **Decisión:** `navStack` era sólo la cadena de ancestros del clic, así que ↓ no podía "entrar" en los hijos (caso real: clic en el `<section>` → ↑ subía bien a main/body, pero ↓ se quedaba en el section). Ahora, si `navIndex` está al final y se pulsa ↓, se hace `navStack.push(primerHijoElemento)` (el primero de `children` que no pertenezca al host del inspector) y se selecciona; ↑ deshace y vuelve al padre, ↓ repite ese hijo. Sin hijos, ↓ no hace nada.
 - **Motivo:** el usuario necesitaba bajar a los hijos para estilarlos aunque hubiera clicado en un contenedor.

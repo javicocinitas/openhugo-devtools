@@ -353,6 +353,28 @@ function locateInHtml(html, selector, index, opts) {
 }
 
 /**
+ * v0.14.6: cuántos matches de `variant` caen dentro de un bloque {{ range }}/{{ with }}
+ * del archivo (= matches por item de la plantilla del bucle). Con k se reparte el índice
+ * global del DOM (g) en índice de item (floor(g/k)) y posición dentro de la plantilla
+ * (g % k): el :nth-child del DOM no existe en el código, pero la posición relativa dentro
+ * del item sí distingue hermanos idénticos de la plantilla (dos <div> en el article).
+ */
+function countVariantInRange(html, variant) {
+  let k = 0;
+  try {
+    const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
+    const tRanges = templateRanges(html);
+    $(variant).each((_, node) => {
+      const loc = node.sourceCodeLocation && node.sourceCodeLocation.startTag;
+      if (!loc) return;
+      if (offsetInRanges(tRanges, loc.startOffset)) return; // dentro de {{ … }}: no es HTML real
+      if (isInRange(html, loc.startOffset)) k++;
+    });
+  } catch { /* selector inválido: k=0 */ }
+  return k;
+}
+
+/**
  * v0.14.1 (rama loop-plantilla): busca la plantilla de un bucle en TODA la página con
  * prioridad por especificidad del selector — primero se prueba la variante completa
  * (con/sin nth-child colapsados) en todos los archivos, y sólo después los recortes de
@@ -402,13 +424,43 @@ function findLoopTarget(layoutsDir, absPath, selector, index, matchCount, loopIn
   const hit = locateLoopInPage(layoutsDir, pageCandidates, selector, index, callers);
   if (!hit) return null;
   if (hit.ambiguous) return { loopAmbiguous: hit.ambiguous }; // varios bucles matchean la misma variante
+  // v0.14.6: índice global del DOM (g = loopIndex) → (item, posición dentro de la plantilla).
+  // k = matches de la variante ganadora dentro del {{ range }} del archivo (= por item).
+  // Antes eq(index=0) pillaba SIEMPRE el primer hermano idéntico de la plantilla
+  // (caso real: dos <div> en el article de fisios → las clases se iban al de la imagen).
+  const g = Number.isInteger(loopIndex) ? loopIndex : (Number.isInteger(index) ? index : 0);
+  // k se cuenta sobre la variante SIN nth (matches por item en la plantilla), no sobre la
+  // variante ganadora (ésta puede conservar un :nth-child(1) y tener un solo match).
+  const noNthVariant = hit.found.usedSelector.replace(/:nth-child\(\d+\)/g, '');
+  const k = countVariantInRange(hit.html, noNthVariant);
+  let node = hit.found.node;
+  let itemIndex = g;
+  let itemCount = matchCount;
+  if (k > 1) {
+    const intra = ((g % k) + k) % k;
+    itemIndex = Math.floor(g / k);
+    itemCount = Math.max(1, Math.round(matchCount / k));
+    let refind = locateInHtml(hit.html, hit.found.usedSelector, intra, {
+      onlyInRange: true,
+      fileRangeExpr: callers.get(hit.file) || null,
+      variant: hit.found.usedSelector
+    });
+    if ((!refind || !refind.node) && noNthVariant !== hit.found.usedSelector) {
+      refind = locateInHtml(hit.html, noNthVariant, intra, {
+        onlyInRange: true,
+        fileRangeExpr: callers.get(hit.file) || null,
+        variant: noNthVariant
+      });
+    }
+    if (refind && refind.node) node = refind.node;
+  }
   return {
     file: hit.file,
     html: hit.html,
-    node: hit.found.node,
+    node,
     usedSelector: hit.found.usedSelector,
     inRange: true,
-    loop: { expr: hit.found.loopExpr, index: Number.isInteger(loopIndex) ? loopIndex : index, count: matchCount }
+    loop: { expr: hit.found.loopExpr, index: itemIndex, count: itemCount }
   };
 }
 
@@ -901,6 +953,10 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
     ? [absPath, ...allFiles.filter(f => f !== absPath)]
     : (loopActive ? [loopPre.file] : pageCandidates);
   let loopInfo = null; // v0.14.1: { expr, index, count } cuando el guardado cae en la plantilla del bucle
+  // v0.14.6: índice global del DOM (g) → item (floor(g/k)) + posición dentro de la plantilla (g%k)
+  const loopG = Number.isInteger(body.loopIndex) ? body.loopIndex : idx;
+  let loopItemIndex = loopG;
+  let loopItemCount = matchCount;
 
   for (const file of candidates) {
     let html;
@@ -970,9 +1026,29 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
       // v0.14.3: con loopActive (matchCount>1 y plantilla de bucle encontrada) sólo se
       // acepta el match dentro del bucle (onlyInRange), con la variante que ya resolvió
       // locateLoopInPage. Si no hay bucle, flujo normal con el :nth-child real.
-      const found = loopActive
+      let found = loopActive
         ? locateInHtml(html, cleanSelector, idx, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: loopPre.found.usedSelector })
         : locateInHtml(html, cleanSelector, idx);
+      // v0.14.6: con bucle activo, idx pillaría siempre el primer hermano idéntico de la
+      // plantilla (caso real: dos <div> en el article de fisios → se iba al de la imagen).
+      // El índice real dentro de la plantilla es g % k, con k = matches de la variante
+      // dentro del {{ range }} del archivo (= matches por item).
+      if (loopActive && found && found.node) {
+        // k sobre la variante sin nth (matches por item); refind con la ganadora y, si no
+        // matchea con intra, con la sin nth.
+        const noNthVariant = found.usedSelector.replace(/:nth-child\(\d+\)/g, '');
+        const k = countVariantInRange(html, noNthVariant);
+        if (k > 1) {
+          const intra = ((loopG % k) + k) % k;
+          let refind = locateInHtml(html, cleanSelector, intra, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: loopPre.found.usedSelector });
+          if ((!refind || !refind.node) && noNthVariant !== loopPre.found.usedSelector) {
+            refind = locateInHtml(html, cleanSelector, intra, { onlyInRange: true, fileRangeExpr: rangeCallers.get(file) || null, variant: noNthVariant });
+          }
+          if (refind && refind.node) found = refind;
+          loopItemIndex = Math.floor(loopG / k);
+          loopItemCount = Math.max(1, Math.round(matchCount / k));
+        }
+      }
       if (found && found.rejected) {
         // v0.13.8: dentro de {{ … }} no es HTML real → no se escribe ahí
         if (!sawTemplate) sawTemplate = { file, usedSelector: found.usedSelector };
@@ -982,7 +1058,7 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
         const loc = found.node.sourceCodeLocation;
         const startOffset = loc.startTag ? loc.startTag.startOffset : (loc.startOffset || 0);
         inRange = loopActive ? !!found.inRangeEffective : isInRange(html, startOffset);
-        if (loopActive) loopInfo = { expr: found.loopExpr, index: Number.isInteger(body.loopIndex) ? body.loopIndex : idx, count: matchCount };
+        if (loopActive) loopInfo = { expr: found.loopExpr, index: loopItemIndex, count: loopItemCount }; // v0.14.6: item/count reales, no el índice global del DOM
         usedSelector = found.usedSelector;
         const eff = effectiveClassAttr(html, found.node); // v0.13.10 (issue #2) + v0.14.1 appendToTemplateClass
         if (eff.guard) return sendJson(res, 500, { ok: false, ...eff.guard });
@@ -2375,6 +2451,7 @@ module.exports = {
   appendToTemplateClassAttr, // v0.14.1
   findLoopTarget, // v0.14.1
   locateLoopInPage, // v0.14.1
+  countVariantInRange, // v0.14.6
   locateByDvId,
   locateByDvInFile,
   templateRanges,

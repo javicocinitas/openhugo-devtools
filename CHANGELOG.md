@@ -2,6 +2,17 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.14.6] - 2026-12-22 — Dentro de un `{{ range }}`, el índice global del DOM se reparte en item + posición dentro de la plantilla
+
+### Corregido
+- **Bug cazado en osteo (fisios):** la plantilla del bucle tiene dos `<div>` hermanos (el de la imagen y otro); al seleccionar el segundo en la web y guardar clases, `eq(index=0)` pillaba SIEMPRE el primer hermano → las clases se iban al div de la imagen. El `:nth-child` del DOM no existe en el código, pero la posición relativa dentro del item sí distingue hermanos idénticos de la plantilla.
+- Con bucle activo, el índice global que manda el inspector (`loopIndex` = posición entre todos los matches del selector base en el DOM, `g`) se reparte con `k` = matches de la variante sin `:nth-child` dentro del `{{ range }}` del archivo (= matches por item): **posición en la plantilla = `g % k`** (ésta elige el nodo con `eq()`) e **item = `floor(g/k)`**, `count = matchCount/k`. `loop:{expr,index,count}` informa el item real («item 2 de 3», no «3 de 6»).
+- Aplica en `findLoopTarget` (`/locate`, `/structure`, `/delete`…) y en el flujo propio de `/save`. Si k=1 (un match por item) no cambia nada; si la variante ganadora conserva un `:nth-child(1)`, se reintenta con la variante sin nth.
+
+### Tests
+- 2 nuevos en `test/loop-templates.test.js` (fixture tipo fisios con dos `<div>` hermanos en el `article` del range): unitario de `findLoopTarget` (g=3 → segundo div, g=2 → primero, caso con `:nth-child(1)` coherente) y E2E `/save` (las clases van al segundo `<div>`, el de la imagen intacto). **146 en verde.**
+- E2E real sobre osteo con curl: ambos casos OK.
+
 ## [0.14.5] - 2026-12-22 — ↓ explora hacia abajo: al final del camino del clic baja al primer hijo
 
 ### Corregido

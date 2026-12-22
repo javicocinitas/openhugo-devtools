@@ -358,3 +358,90 @@ test('E2E /structure con matchCount>1 sirve la sección del bucle con loop en la
     assert.ok(r.body.htmlView.includes('{{ . }}'), 'el {{ . }} del item se conserva como texto plano');
   } finally { server.close(); }
 });
+
+/* ---------------- v0.14.6: índice global del DOM → (item, posición dentro de la plantilla) ---------------- */
+
+const FISIOS = `<section data-dv="120" class="">
+  <div data-dv="121" class="caja">
+    <div data-dv="125" class="grid">
+      {{ range $f.miembros }}
+      <article>
+  <div class="p-6">
+    <img src="{{ .imagen }}" class="h-70">
+  </div>
+<div>
+  <h3>{{ .nombre }}</h3>
+  <p>{{ .bio }}</p>
+</div>
+</article>
+      {{ end }}
+    </div>
+  </div>
+</section>
+{{/* openhugo-devtools:dv-next=126 */}}
+`;
+
+function makeFisiosProject() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devtools-fisios-'));
+  fs.mkdirSync(path.join(dir, 'layouts', '_default'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'layouts', 'partials'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'content'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'layouts', '_default', 'baseof.html'),
+    '<!DOCTYPE html>\n<html>\n<body>\n<main>{{ block "main" . }}{{ end }}</main>\n</body>\n</html>\n');
+  fs.writeFileSync(path.join(dir, 'layouts', 'index.html'),
+    '{{ define "main" }}\n{{ partial "fisios.html" . }}\n{{ end }}\n');
+  fs.writeFileSync(path.join(dir, 'layouts', 'partials', 'fisios.html'), FISIOS);
+  fs.writeFileSync(path.join(dir, 'content', '_index.md'), '+++\ntitle = \'Home\'\n+++\n');
+  return dir;
+}
+
+// Selector base (sin nth) del div dentro del article del range: en el DOM hay
+// 3 articles × 2 divs = 6 matches; loopIndex = índice GLOBAL g.
+const FIS_SEL = 'section[data-dv="120"] > div[data-dv="121"] > div[data-dv="125"] > article > div';
+
+test('v0.14.6 findLoopTarget: dos <div> hermanos en la plantilla — g%k elige el hermano correcto y loop da item/count reales', () => {
+  const dir = makeFisiosProject();
+  const layouts = path.join(dir, 'layouts');
+  const idx = path.join(layouts, 'index.html');
+  // g=3 → item 1, intra 1 → segundo <div> (sin class; el primero tiene p-6)
+  const t1 = findLoopTarget(layouts, idx, FIS_SEL, 0, 6, 3);
+  assert.ok(t1 && t1.node);
+  assert.strictEqual(t1.node.attribs.class, undefined, 'segundo div: sin class');
+  assert.deepStrictEqual(t1.loop, { expr: '$f.miembros', index: 1, count: 3 });
+  // g=2 → item 1, intra 0 → primer <div class="p-6">
+  const t0 = findLoopTarget(layouts, idx, FIS_SEL, 0, 6, 2);
+  assert.strictEqual(t0.node.attribs.class, 'p-6');
+  assert.deepStrictEqual(t0.loop, { expr: '$f.miembros', index: 1, count: 3 });
+  // g=0 → item 0, intra 0
+  const t00 = findLoopTarget(layouts, idx, FIS_SEL, 0, 6, 0);
+  assert.strictEqual(t00.node.attribs.class, 'p-6');
+  assert.strictEqual(t00.loop.index, 0);
+  assert.strictEqual(t00.loop.count, 3);
+  // selector estricto con :nth-child(1) en el último segmento (div de la imagen):
+  // k se cuenta sin nth (2 por item) → loop coherente aunque la variante ganadora tenga nth
+  const tNth1 = findLoopTarget(layouts, idx, FIS_SEL.replace('article > div', 'article:nth-child(2) > div:nth-child(1)'), 0, 6, 2);
+  assert.strictEqual(tNth1.node.attribs.class, 'p-6', 'primer div del item 1');
+  assert.deepStrictEqual(tNth1.loop, { expr: '$f.miembros', index: 1, count: 3 });
+});
+
+test('v0.14.6 E2E /save: las clases del segundo <div> del item van al segundo <div> de la plantilla, no al de la imagen', async () => {
+  const dir = makeFisiosProject();
+  const fisiosPath = path.join(dir, 'layouts', 'partials', 'fisios.html');
+  const { server, base } = await startBridge(dir);
+  try {
+    const r = await post(base, '/save', {
+      filePath: 'layouts/index.html',
+      selector: FIS_SEL.replace('article > div', 'article:nth-child(2) > div:nth-child(2)'),
+      index: 0,
+      matchCount: 6,
+      loopIndex: 3,
+      newClasses: 'bg-red-100'
+    });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.strictEqual(r.body.file, 'partials/fisios.html');
+    assert.deepStrictEqual(r.body.loop, { expr: '$f.miembros', index: 1, count: 3 }, 'loop informa item 1 de 3 (no índice global 3 de 6)');
+    const despues = fs.readFileSync(fisiosPath, 'utf8');
+    assert.ok(despues.includes('<div class="p-6">'), 'el div de la imagen queda intacto');
+    assert.ok(despues.includes('<div class="bg-red-100">'), 'el segundo div de la plantilla recibe las clases');
+  } finally { server.close(); }
+});
