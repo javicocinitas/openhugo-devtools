@@ -1,6 +1,6 @@
 {
   "name": "openhugo-devtools",
-  "version": "0.14.3",
+  "version": "0.14.4",
   "description": "Inspector visual quirúrgico para Hugo: edita clases Tailwind en vivo y la estructura por secciones con Emmet enriquecido (=variable ↔ .md de content/), y guarda directo en tus archivos (solo en desarrollo).",
   "license": "MIT",
   "bin": {

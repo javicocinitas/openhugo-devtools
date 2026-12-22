@@ -1025,6 +1025,21 @@ test('GET /visual-inspector.js manda Cache-Control: no-store (el navegador no ca
   server.closeAllConnections && server.closeAllConnections(); server.close();
 });
 
+test('GET /visual-inspector.js v0.14.4: ↑/↓ navegan padre/hijo (navStack) y <body> ya es seleccionable', async () => {
+  const dir = makeProject();
+  const { server, base } = await startBridge(dir);
+  const res = await fetch(base + '/visual-inspector.js');
+  const text = await res.text();
+  assert.ok(text.includes('navStack') && text.includes('navIndex'), 'stack de ancestros para navegar con flechas');
+  assert.ok(text.includes('buildNavStack'), 'el stack se construye hasta <body> sin entrar en el host del inspector');
+  assert.ok(text.includes("e.code === 'ArrowUp'") && text.includes("e.code === 'ArrowDown'"), 'handler de flechas por e.code físico');
+  assert.ok(text.includes('fromNav'), 'openInspector distingue navegación con flechas (↑/↓) del clic nuevo');
+  assert.ok(text.includes("e.target === document.documentElement) return"), 'clic en <html> ignorado; <body> sí se puede clicar');
+  assert.ok(text.includes('el === document.documentElement'), 'el overlay sólo excluye <html> (v0.14.4)');
+  assert.ok(!text.includes('el === document.body || el === document.documentElement'), 'ya no se oculta <body> del resaltado (v0.14.4)');
+  server.closeAllConnections && server.closeAllConnections(); server.close();
+});
+
 /* ------------------------------------------------------------------ */
 /* v0.13.8 (issue #5): nodos servidos desde assets/ vía partial ({{ … }}) */
 /* ------------------------------------------------------------------ */

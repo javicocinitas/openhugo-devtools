@@ -2,6 +2,17 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.14.4] - 2026-12-22 — Navegación padre/hijo con ↑/↓ y `<body>` seleccionable
+
+### Añadido
+- **Flechas ↑/↓ con el panel abierto:** ↑ selecciona el elemento padre y ↓ vuelve al hijo, sobre un stack de ancestros construido al clicar (`navStack = [body, …, elemento]`, sin entrar en el host del inspector). En `<body>` ya no se sube y en la hoja no se baja.
+- **`<body>` seleccionable y resaltable** (antes el overlay lo ocultaba y el clic siempre caía en un hijo): se puede clicar, navegar hasta él con ↑ y estilarlo — el puente ya lo editaba por regex (`/save`, `/locate`) y cae en `layouts/_default/baseof.html`. `<html>` queda fuera de la UI a propósito.
+- **Guarda de foco:** las flechas solas navegan sólo cuando el foco NO está dentro de un editor del panel (shadow DOM vía `getRootNode().activeElement`, igual que ⌘S); dentro del editor de clases/estructura, `⌥+↑`/`⌥+↓` navegan y las flechas solas siguen moviendo el caret. Con el panel cerrado no se secuestra nada (no hay preventDefault).
+- Al navegar con flechas no se fuerza el foco al editor ni se cambia de pestaña (`fromNav` en `openInspector`).
+
+### Tests
+- 1 nuevo (cliente servido: `navStack`/`buildNavStack`/`ArrowUp`/`ArrowDown`/`fromNav`, overlay sólo excluye `<html>`, clic en `<html>` ignorado). **144 en verde.**
+
 ## [0.14.3] - 2026-12-21 — Fix de concepto: `matchCount` se cuenta sobre el selector base (sin `:nth-child`)
 
 ### Corregido

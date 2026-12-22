@@ -5,6 +5,9 @@
  * Crea un botón flotante en el centro-derecha.
  * Alt+E (⌥E en Mac) o clic en el botón activa/desactiva el modo inspección.
  * Esc cierra el panel si está abierto.
+ * v0.14.4: con el panel abierto, ↑ sube al elemento padre y ↓ vuelve al hijo
+ * (hasta <body>, que también se puede seleccionar y estilar — cae en baseof.html);
+ * dentro de los editores del panel, ⌥+↑ / ⌥+↓ (las flechas solas mueven el caret).
  */
 
 (function () {
@@ -36,6 +39,8 @@
 
   let inspectorEnabled = false;
   let currentTarget = null;
+  let navStack = [];   // v0.14.4: ancestros [body, …, elemento] para navegar con ↑/↓
+  let navIndex = -1;   // v0.14.4: posición de currentTarget dentro de navStack
   let originalClasses = '';
   let currentFilePath = '';
   let currentSelector = '';
@@ -876,6 +881,7 @@
       restorePreview(); // v0.14.1: deshace la preview en vivo (también en bucles)
       panelEl.style.display = 'none';
       currentTarget = null;
+      navStack = []; navIndex = -1; // v0.14.4
       currentDv = '';
       currentInRange = false;
       currentLoop = null;
@@ -913,8 +919,29 @@
       setBtnVisual(inspectorEnabled ? 'inspect' : 'idle');
     }
 
-    function openInspector(el) {
+    // v0.14.4: cadena de ancestros del elemento hasta <body> inclusive, sin entrar
+    // en el host del inspector ni sus overlays: [body, main, …, el]. <html> queda
+    // fuera a propósito (el puente edita body/html por regex, pero html no se
+    // selecciona desde la UI).
+    function buildNavStack(el) {
+      const stack = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+        if (cur === host || (host && host.contains(cur))) break;
+        stack.unshift(cur);
+        if (cur === document.body) break;
+        cur = cur.parentElement;
+      }
+      return stack;
+    }
+
+    function openInspector(el, opts) {
+      const fromNav = !!(opts && opts.fromNav); // v0.14.4: navegación con ↑/↓ (no reconstruye el stack)
       currentTarget = el;
+      if (!fromNav) {
+        navStack = buildNavStack(el);
+        navIndex = navStack.length - 1;
+      }
       originalClasses = el.getAttribute('class') || '';
       currentFilePath = detectCurrentFile(el);
       currentSelector = getStrictSelector(el);
@@ -1009,9 +1036,9 @@
           updateTypoHint();
         }
       });
-      textarea.focus();
+      if (!fromNav) textarea.focus(); // v0.14.4: al navegar con ↑/↓ el foco se queda donde estaba
       showPanel();
-      showTab('estilo'); // al seleccionar un elemento nuevo, siempre se abre en Estilo
+      if (!fromNav) showTab('estilo'); // al seleccionar un elemento nuevo, siempre se abre en Estilo
       // Al abrirse el panel, el modo inspección queda oculto/pausado
       pauseInspection();
       console.log('[visual-inspector] Clases cargadas:', originalClasses, '| selector:', currentSelector, '| dv:', currentDv, '| archivo:', currentFilePath);
@@ -1455,7 +1482,9 @@
     let hoveredEl = null;
 
     function updateOverlay(el) {
-      if (!el || el === document.body || el === document.documentElement) {
+      // v0.14.4: <body> SÍ se resalta (es seleccionable y editable → baseof.html);
+      // sólo <html> queda fuera de la UI.
+      if (!el || el === document.documentElement) {
         hoverOverlay.style.width = '0';
         hoverOverlay.style.height = '0';
         hoverTooltip.style.opacity = '0';
@@ -1493,6 +1522,7 @@
       // Si el clic ocurrió dentro del panel (Shadow DOM) o en el botón flotante, ignorar
       if (host && host.contains(e.target)) return;
       if (e.target.closest('#' + FLOAT_BTN_ID)) return;
+      if (e.target === document.documentElement) return; // v0.14.4: <html> fuera; <body> sí se puede clicar
       e.preventDefault();
       e.stopPropagation();
       updateOverlay(null);
@@ -1542,7 +1572,7 @@
 
     const floatBtn = document.createElement('div');
     floatBtn.id = FLOAT_BTN_ID;
-    floatBtn.title = 'Inspector (Alt+E)';
+    floatBtn.title = 'Inspector (⌥E) · panel abierto: ↑ padre, ↓ hijo (hasta body)';
     // Esfera 28x28: gradiente radial + sombras (exterior e inset) para efecto 3D;
     // negra en idle, verde cuando el modo inspección está activo (setBtnVisual)
     floatBtn.style.cssText = `
@@ -1600,6 +1630,21 @@
           if (activeTab && activeTab.dataset.tab === 'estructura') btnEmmetApply.click();
           else btnSave.click();
         }
+      }
+      // v0.14.4: ↑ sube al padre, ↓ vuelve al hijo (sobre navStack, hasta <body>).
+      // Sólo con el panel abierto. Si el foco está dentro de un editor del panel
+      // (textarea/input), las flechas solas mueven el caret: ahí se navega con ⌥+↑/⌥+↓.
+      if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+        if (panelEl.style.display !== 'flex' || !currentTarget || !navStack.length) return;
+        const ae = shadow.getRootNode().activeElement;
+        const inEditor = !!(ae && panelEl.contains(ae) && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT'));
+        if (!(e.altKey || !inEditor)) return; // con ⌥ siempre navega; sin ⌥, sólo fuera del editor
+        const next = navIndex + (e.code === 'ArrowUp' ? -1 : 1);
+        if (next < 0 || next >= navStack.length) return; // en <body> ya no se sube; en la hoja no se baja
+        e.preventDefault();
+        navIndex = next;
+        openInspector(navStack[navIndex], { fromNav: true });
+        updateOverlay(currentTarget);
       }
       if (e.key === 'Escape') {
         if (panelEl.style.display === 'flex') hidePanel();

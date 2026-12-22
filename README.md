@@ -68,7 +68,7 @@ npx devtools bridge
 
 Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para abrir el panel.
 
-Atajos de teclado: **`Alt+E`** (⌥E en Mac) **activa/desactiva el modo inspección**, igual que el botón flotante · **`Esc`** cierra el panel si está abierto. Ojo: mientras la consola de DevTools tenga el foco, los atajos van a la consola y no llegan a la página — haz clic en la página antes de pulsarlos.
+Atajos de teclado: **`Alt+E`** (⌥E en Mac) **activa/desactiva el modo inspección**, igual que el botón flotante · **`Esc`** cierra el panel si está abierto · **con el panel abierto, `↑` sube al elemento padre y `↓` vuelve al hijo** (v0.14.4, hasta `<body>`, que también se puede seleccionar y estilar — cae en `layouts/_default/baseof.html`; dentro de los editores del panel se navega con `⌥+↑`/`⌥+↓`, las flechas solas mueven el caret). Ojo: mientras la consola de DevTools tenga el foco, los atajos van a la consola y no lleguen a la página — haz clic en la página antes de pulsarlos.
 
 ## Panel: 360×600 con tema oscuro, dos pestañas y cabecera de acciones
 
