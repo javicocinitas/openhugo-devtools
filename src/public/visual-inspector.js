@@ -479,6 +479,7 @@
               <div class="vi-info-menu" id="vi-info-menu">
                 <div class="vi-info-row"><span class="k">layout</span><span class="v" id="vi-info-file">—</span></div>
                 <div class="vi-info-row"><span class="k">contenido (.md)</span><span class="v" id="vi-info-md">—</span></div>
+                <div class="vi-info-row"><button class="vi-btn sm" id="vi-assign-all" title="Asignar data-dv a todos los elementos de esta página que no lo tengan (fuera de {{ range }}/{{ if }} y de strings {{ … }})">Etiquetar página sin data-dv</button></div>
               </div>
             </div>
           </div>
@@ -1384,6 +1385,22 @@
       }
     });
 
+    // v0.16.0 (rama estructura-fiable): pegar en Estructura quita los data-dv del
+    // portapapeles (el puente también los reasigna solos al aplicar, pero así la
+    // vista queda limpia y no se pega un id ajeno por accidente)
+    emmetInput.addEventListener('paste', (e) => {
+      const t = (e.clipboardData || window.clipboardData).getData('text');
+      if (!/data-dv\s*=/.test(t)) return;
+      e.preventDefault();
+      const clean = t.replace(/\s+data-dv\s*=\s*("[^"]*"|'[^']*')/g, '');
+      const pos = emmetInput.selectionStart;
+      const v = emmetInput.value;
+      emmetInput.value = v.slice(0, pos) + clean + v.slice(emmetInput.selectionEnd);
+      emmetInput.selectionStart = emmetInput.selectionEnd = pos + clean.length;
+      emmetInput.dispatchEvent(new Event('input'));
+      showToast('data-dv del portapapeles quitados (se asignarán nuevos al aplicar)');
+    });
+
     btnEmmetPreview.addEventListener('click', async () => {
       if (!currentTarget) { showToast('Selecciona antes un elemento de la página'); return; }
       const html = await expandInlineClient(emmetInput.value);
@@ -1423,6 +1440,9 @@
       diffActionsEl.style.display = 'flex';
       diffEl.scrollTop = 0;
       if (j.warnings && j.warnings.length) showToast(j.warnings.join(' '), 'warn', 0);
+      // v0.16.0: avisar de data-dv reasignados al aplicar la estructura
+      if (j.strippedDvs && j.strippedDvs.length) showToast('data-dv pegados quitados/reasignados: ' + j.strippedDvs.join(', '), 'warn', 6000);
+      if (j.dvMoves && j.dvMoves.length) showToast('data-dv movidos de nodo: ' + j.dvMoves.map(m => `${m.dv} (${m.from}→${m.to})`).join(', '), 'warn', 6000);
     }
     function hideDiff() {
       pendingApply = null;
@@ -1468,6 +1488,8 @@
       const parts = [];
       parts.push(j.deleted ? 'Sección eliminada de ' + (j.file || currentFilePath) : 'Estructura aplicada en ' + (j.file || currentFilePath));
       if (j.assignedDvs && j.assignedDvs.length) parts.push('data-dv nuevo: ' + j.assignedDvs.join(', '));
+      if (j.strippedDvs && j.strippedDvs.length) parts.push('data-dv pegados reasignados: ' + j.strippedDvs.join(', ')); // v0.16.0
+      if (j.dvMoves && j.dvMoves.length) parts.push('data-dv movidos: ' + j.dvMoves.map(m => `${m.dv} (${m.from}→${m.to})`).join(', ')); // v0.16.0
       if (j.insertedVars && j.insertedVars.length) parts.push('añadidas al .md: ' + j.insertedVars.join(', '));
       if (j.loop && j.loop.expr) parts.push(`plantilla de {{ range ${j.loop.expr} }}: afecta a los ${j.loop.count} elementos del bucle`); // v0.14.1
       else if (j.inRange) parts.push('afecta a toda la plantilla compartida ({{ range }})');
@@ -1527,6 +1549,28 @@
        del host el evento llega a document con e.target re-targeteado al host) */
     btnInfo.addEventListener('click', () => {
       infoMenu.classList.toggle('open');
+    });
+    // v0.16.0 (rama estructura-fiable): etiquetar de golpe toda la página sin data-dv
+    // (adopta los nodos puestos a mano en VSCode: un clic y ya son seleccionables)
+    $('#vi-assign-all').addEventListener('click', async () => {
+      const fp = ($('#vi-info-file').textContent || '').trim();
+      infoMenu.classList.remove('open');
+      if (!fp || fp === '—') { showToast('no hay layout destino en info'); return; }
+      try {
+        const r = await fetch(BRIDGE_BASE + '/assign-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath: fp })
+        });
+        const j = await r.json();
+        if (r.ok && j.ok) {
+          showToast(j.count ? `data-dv asignado a ${j.count} elemento(s) — Hugo recarga solo` : (j.message || 'todos tenían data-dv'), 'vi-toast success');
+        } else {
+          showToast('Error: ' + (j.error || 'desconocido'), 'warn', 0);
+        }
+      } catch (err) {
+        showToast('puente no disponible (puerto 3000)');
+      }
     });
     // Ojo: el panel hace stopPropagation (línea de arriba), así que el listener
     // de cierre va en el propio panel (mismo nodo: stopPropagation no bloquea
