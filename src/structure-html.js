@@ -343,26 +343,70 @@ function dvValuesLocal(html) {
   return out;
 }
 
+/** ¿Hay un bloque Hugo ({{ range }}/{{ if }}/{{ with }}/…) abierto antes de offset? (sobre texto plano) */
+function inBlockAt(html, offset) {
+  const re = /\{\{-?\s*(range|if|with|block|define)\b[\s\S]*?-?\}\}|\{\{-?\s*end\s*-?\}\}/g;
+  let depth = 0, m;
+  while ((m = re.exec(html)) !== null) {
+    if (m.index >= offset) break;
+    if (m[1]) depth++; else if (depth > 0) depth--;
+  }
+  return depth > 0;
+}
+
+/** Conjunto normalizado de plantillas {{ … }} de un texto (señal de identidad del nodo). */
+function tplSetOf(text) {
+  const s = new Set();
+  const re = /\{\{-?[\s\S]*?-?\}\}/g;
+  let m;
+  while ((m = re.exec(String(text || ''))) !== null) s.add(m[0].replace(/\s+/g, ' ').trim());
+  return s;
+}
+
+/** Plantillas {{ … }} de TODO el contenido interno de un nodo (recursivo, no sólo huecos directos). */
+function tplSetOfNode(node, html) {
+  const inner = html.slice(node.tagEnd != null ? node.tagEnd : node.start, node.endTagStart != null ? node.endTagStart : node.end);
+  return tplSetOf(inner);
+}
+
 /**
  * Re-inyecta data-dv y class en newHtml emparejando con oldRootHtml (mismo
  * algoritmo que matchDvIntoFragment: la raíz hereda siempre; los hijos por tag
- * + id (+2) + texto (+1)). Los splices se aplican sobre el texto nuevo de
+ * + id + texto + plantillas). Los splices se aplican sobre el texto nuevo de
  * derecha a izquierda. Si el startTag nuevo es igual al servido (sin los attrs
  * ocultos) se restaura el original → byte-idéntico.
- * opts: { assignNewRoots, showClasses }
+ *
+ * v0.16.0 (rama estructura-fiable) — endurecido:
+ *  1. data-dv PEGADOS desde fuera (valor que no existe en el viejo, o duplicado
+ *     porque el original también sigue) se quitan/reasignan solos: nunca un 400
+ *     por dv pegado ni un duplicado global silencioso. Si el dv sí existe en el
+ *     viejo y sólo hay una aparición en el nuevo (se MOVIÓ el nodo), se conserva.
+ *  2. Los nodos NUEVOS sin match reciben data-dv (opts.assignNew; antes sólo las
+ *     raíces nuevas) — salvo que caigan dentro de un bloque {{ … }} abierto.
+ *  3. El matching descarta candidatos cuando uno tiene {{ … }} y el otro no
+ *     (antes un <div> vacío nuevo "robaba" el dv al <div> con {{ range }}),
+ *     puntúa plantillas iguales (+3), dv entrante fuerza el match (+100),
+ *     id (+2), texto (+1), atributo clave compartido (+1).
+ *  4. Devuelve dvMoves (dv que aterrizan en otro tag) y strippedDvs, para que el
+ *     dryRun los muestre en el diff.
+ * opts: { assignNew (v0.16.0; assignNewRoots vale como alias), showClasses }
  */
 function matchDvSplice(newHtml, oldRootHtml, firstDv, opts) {
   const o = opts || {};
+  const assignNew = o.assignNew !== undefined ? o.assignNew : !!o.assignNewRoots;
   const nFrag = parseFragment(newHtml, 0, newHtml.length);
   const oFrag = parseFragment(oldRootHtml, 0, oldRootHtml.length);
   const newRoots = nFrag.children.filter(c => c.type === 'tag');
   const oldRoots = oFrag.children.filter(c => c.type === 'tag');
   const oldRoot = oldRoots[0] || null;
 
+  const oldDvSet = new Set(dvValuesLocal(oldRootHtml));
   const usedDv = new Set(dvValuesLocal(oldRootHtml));
   let next = parseInt(firstDv, 10);
   if (!Number.isFinite(next)) next = 1;
   const assigned = [];
+  const strippedDvs = [];
+  const dvMoves = [];
   function claimDv() {
     while (usedDv.has(String(next))) next++;
     const v = String(next);
@@ -383,18 +427,6 @@ function matchDvSplice(newHtml, oldRootHtml, firstDv, opts) {
   function newHasAttr(node, name) {
     return (node.attrs || []).some(a => a.name === name);
   }
-
-  const recs = []; // { o, n, dv?, cls? }
-  function inherit(oldN, newN, force) {
-    if (force || (oldN.name === newN.name && (oldAttr(oldN, 'id') || '') === (newHasAttr(newN, 'id') ? newAttrVal(newN, 'id') : ''))) {
-      const rec = { o: oldN, n: newN };
-      const dv = oldAttr(oldN, DV_ATTR);
-      if (dv && !newHasAttr(newN, DV_ATTR)) rec.dv = dv;
-      const cls = oldAttr(oldN, 'class');
-      if (cls && !/\{\{/.test(cls) && !newHasAttr(newN, 'class')) rec.cls = cls;
-      if (rec.dv || rec.cls) recs.push(rec);
-    }
-  }
   function newAttrVal(node, name) {
     const a = (node.attrs || []).find(x => x.name === name);
     if (!a) return null;
@@ -402,37 +434,103 @@ function matchDvSplice(newHtml, oldRootHtml, firstDv, opts) {
     const m = raw.match(/=\s*("([^"]*)"|'([^']*)'|([^\s>]*))/);
     return m ? (m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : m[4])) : '';
   }
+
+  const recs = []; // { o, n, dv?, cls? }
+  function inherit(oldN, newN, force) {
+    if (force || (oldN.name === newN.name && (oldAttr(oldN, 'id') || '') === (newHasAttr(newN, 'id') ? newAttrVal(newN, 'id') : ''))) {
+      const rec = { o: oldN, n: newN };
+      const dv = oldAttr(oldN, DV_ATTR);
+      if (dv && !newHasAttr(newN, DV_ATTR)) {
+        rec.dv = dv;
+        // v0.16.0: si el dv aterriza en otro tag, lo anotamos para el diff
+        if (oldN.name !== newN.name) dvMoves.push({ dv, from: oldN.name, to: newN.name });
+      }
+      const cls = oldAttr(oldN, 'class');
+      if (cls && !/\{\{/.test(cls) && !newHasAttr(newN, 'class')) rec.cls = cls;
+      if (rec.dv || rec.cls) recs.push(rec);
+    }
+  }
+
+  // v0.16.0: puntuación de un candidato viejo para un nodo nuevo
+  function scorePair(oN, nN) {
+    const oT = textOfParsed(oN, oldRootHtml);
+    const nT = textOfParsed(nN, newHtml);
+    // plantillas del contenido PROFUNDO del nodo (recursivo): si uno tiene
+    // {{ … }} dentro y el otro no, NO son el mismo nodo (evita que un div
+    // vacío nuevo robe el dv al div con {{ range }})
+    const oTpl = tplSetOfNode(oN, oldRootHtml);
+    const nTpl = tplSetOfNode(nN, newHtml);
+    if ((oTpl.size > 0) !== (nTpl.size > 0)) return -1;
+    // un data-dv entrante fuerza el match con su nodo viejo
+    const nDv = newAttrVal(nN, DV_ATTR);
+    if (nDv && oldAttr(oN, DV_ATTR) === nDv) return 100;
+    let score = 0;
+    if (oTpl.size > 0 && nTpl.size === oTpl.size && [...oTpl].every(t => nTpl.has(t))) score += 3;
+    const oId = oldAttr(oN, 'id') || '';
+    const nId = newHasAttr(nN, 'id') ? newAttrVal(nN, 'id') : '';
+    if (oId && oId === nId) score += 2;
+    if (oT && oT === nT) score += 1;
+    for (const key of ['src', 'href', 'alt', 'title', 'for', 'type']) {
+      const ov = oldAttr(oN, key);
+      if (ov && ov === newAttrVal(nN, key)) { score += 1; break; }
+    }
+    return score;
+  }
+
+  const matchedSet = new Set(); // nodos nuevos que hicieron match con uno viejo (v0.16.0)
   function matchNode(oldN, newN, inheritRoot) {
     inherit(oldN, newN, inheritRoot);
+    matchedSet.add(newN);
     const oKids = (oldN.children || []).filter(c => c.type === 'tag');
     const nKids = (newN.children || []).filter(c => c.type === 'tag');
     const used = new Set();
     for (const nk of nKids) {
       let best = -1, bestScore = -1;
-      const nId = newHasAttr(nk, 'id') ? newAttrVal(nk, 'id') : '';
-      const nText = textOfParsed(nk, newHtml);
       for (let i = 0; i < oKids.length; i++) {
         if (used.has(i) || oKids[i].name !== nk.name) continue;
-        let score = 0;
-        const oId = oldAttr(oKids[i], 'id') || '';
-        if (oId && oId === nId) score += 2;
-        const oText = textOfParsed(oKids[i], oldRootHtml);
-        if (oText && oText === nText) score += 1;
-        if (score > bestScore) { bestScore = score; best = i; }
+        const s = scorePair(oKids[i], nk);
+        if (s > bestScore) { bestScore = s; best = i; }
       }
-      if (best !== -1) { used.add(best); matchNode(oKids[best], nk, false); }
+      if (best !== -1 && bestScore >= 0) { used.add(best); matchNode(oKids[best], nk, false); }
     }
   }
   if (oldRoot && newRoots.length) matchNode(oldRoot, newRoots[0], true);
 
-  if (o.assignNewRoots) {
-    for (let i = 1; i < newRoots.length; i++) {
-      if (!newHasAttr(newRoots[i], DV_ATTR)) recs.push({ o: null, n: newRoots[i], dv: claimDv() });
+  // v0.16.0: recorrer TODOS los nodos nuevos — los que no matchearon reciben dv
+  // (assignNew), y los data-dv pegados ajenos/duplicados se quitan o reasignan.
+  const matchedNew = matchedSet;
+  const newDvCount = Object.create(null);
+  for (const v of dvValuesLocal(newHtml)) newDvCount[v] = (newDvCount[v] || 0) + 1;
+  const extraEdits = []; // { from, to, text }
+  (function walkNew(n) {
+    for (const c of n.children || []) {
+      if (c.type !== 'tag') continue;
+      const dvAttr = (c.attrs || []).find(a => a.name === DV_ATTR);
+      const dvVal = dvAttr ? newAttrVal(c, DV_ATTR) : null;
+      if (dvAttr && dvVal) {
+        const ajeno = !oldDvSet.has(dvVal);                 // pegado desde otro archivo/sección
+        const duplicado = (newDvCount[dvVal] || 0) > 1 && !matchedNew.has(c); // el original también sigue
+        if (ajeno || duplicado) {
+          // quitar el atributo (con el espacio previo) y, si procede, reasignar uno nuevo
+          let s = c.start + dvAttr.start;
+          if (newHtml[s - 1] === ' ') s--;
+          const e = c.start + dvAttr.end;
+          strippedDvs.push(dvVal);
+          if (assignNew && !inBlockAt(newHtml, c.start)) {
+            extraEdits.push({ from: s, to: e, text: ` ${DV_ATTR}="${claimDv()}"` });
+          } else {
+            extraEdits.push({ from: s, to: e, text: '' });
+          }
+        }
+      } else if (!matchedNew.has(c) && assignNew && !inBlockAt(newHtml, c.start)) {
+        extraEdits.push({ from: c.start + 1 + c.name.length, to: c.start + 1 + c.name.length, text: ` ${DV_ATTR}="${claimDv()}"` });
+      }
+      walkNew(c);
     }
-  }
+  })(nFrag);
 
   // splices sobre el texto nuevo, de derecha a izquierda
-  const edits = [];
+  const edits = [...extraEdits];
   for (const rec of recs) {
     const n = rec.n;
     const newStart = newHtml.slice(n.start, n.tagEnd);
@@ -457,7 +555,7 @@ function matchDvSplice(newHtml, oldRootHtml, firstDv, opts) {
   edits.sort((a, b) => b.from - a.from);
   let out = newHtml;
   for (const e of edits) out = out.slice(0, e.from) + e.text + out.slice(e.to);
-  return { html: out, assigned };
+  return { html: out, assigned, strippedDvs, dvMoves };
 }
 
 module.exports = {

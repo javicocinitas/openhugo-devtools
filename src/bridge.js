@@ -188,20 +188,30 @@ function pageLayoutCandidates(layoutsDir, absPath) {
     seen.add(f);
     out.push(f);
   };
-  addFile(absPath);
-  const queue = [absPath];
-  for (let depth = 0; queue.length && depth < 5; depth++) {
-    const f = queue.shift();
-    let html;
-    try { html = fs.readFileSync(f, 'utf8'); } catch { continue; }
-    for (const name of partialsReferencedIn(html)) {
-      let rel = name.endsWith('.html') ? name : name + '.html';
-      const p = path.resolve(layoutsDir, 'partials', rel);
-      if (path.relative(layoutsDir, p).startsWith('..')) continue; // anti-traversal
-      if (!seen.has(p)) { addFile(p); queue.push(p); }
+  const baseof = path.join(layoutsDir, '_default', 'baseof.html');
+  // BFS de partials desde `start` (transitivo ≤5 niveles, anti-traversal)
+  const bfs = (start) => {
+    const queue = [start];
+    for (let depth = 0; queue.length && depth < 5; depth++) {
+      const f = queue.shift();
+      let html;
+      try { html = fs.readFileSync(f, 'utf8'); } catch { continue; }
+      for (const name of partialsReferencedIn(html)) {
+        let rel = name.endsWith('.html') ? name : name + '.html';
+        const p = path.resolve(layoutsDir, 'partials', rel);
+        if (path.relative(layoutsDir, p).startsWith('..')) continue; // anti-traversal
+        if (!seen.has(p)) { addFile(p); queue.push(p); }
+      }
     }
+  };
+  addFile(absPath);
+  bfs(absPath);
+  // v0.16.0 (rama estructura-fiable): baseof también se expande (header/footer se
+  // llaman desde ahí); baseof queda al FINAL como hasta ahora, sus partials antes.
+  if (fs.existsSync(baseof) && !seen.has(baseof)) {
+    bfs(baseof);
+    addFile(baseof);
   }
-  addFile(path.join(layoutsDir, '_default', 'baseof.html'));
   return out;
 }
 
@@ -764,6 +774,50 @@ function assignDvToFragment(fragment, firstId) {
   return { html: $f.html(), assigned };
 }
 
+/**
+ * v0.16.0 (rama estructura-fiable): asigna data-dv a TODOS los tags del archivo que
+ * no lo tengan y estén fuera de {{ range }}/{{ if }}/{{ with }} (no se repetirían en
+ * el DOM) y fuera de cualquier {{ … }} (strings: assets servidos vía partial, printf…).
+ * Devuelve { html, assigned: [{ dv, tag, line }] } SIN escribir. Los ids salen de
+ * firstDvGlobal con unicidad global (nextDvIdGlobal) y el marcador avanza.
+ */
+function assignAllDvInHtml(html, firstDvGlobal) {
+  const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
+  const tRanges = templateRanges(html);
+  const used = new Set(dvValues(html));
+  let next = parseInt(firstDvGlobal, 10);
+  if (!Number.isFinite(next)) next = 1;
+  const claim = () => {
+    while (used.has(String(next))) next++;
+    const v = String(next);
+    used.add(v);
+    next++;
+    return v;
+  };
+  const nodes = $.root().find('*').toArray().filter(el => el.type === 'tag');
+  const edits = [];
+  const assigned = [];
+  for (const el of nodes) {
+    if (el.attribs && el.attribs[DV_ATTR]) continue;
+    const loc = el.sourceCodeLocation;
+    if (!loc || !loc.startTag) continue;
+    const off = loc.startTag.startOffset;
+    if (offsetInRanges(tRanges, off)) continue; // dentro de {{ … }}
+    if (isInRange(html, off)) continue;           // dentro de range/if/with
+    const dv = claim();
+    const insertAt = off + 1 + el.tagName.length;
+    edits.push({ from: insertAt, to: insertAt, text: ` ${DV_ATTR}="${dv}"` });
+    assigned.push({ dv, tag: (el.tagName || '').toLowerCase(), line: html.slice(0, off).split('\n').length });
+  }
+  edits.sort((a, b) => b.from - a.from);
+  let out = html;
+  for (const e of edits) out = out.slice(0, e.from) + e.text + out.slice(e.to);
+  if (assigned.length) {
+    out = withDvNextMarkerAtLeast(out, String(Math.max(...assigned.map(a => Number(a.dv)))));
+  }
+  return { html: out, assigned };
+}
+
 /** Caso especial <body>/<html>: regex sobre el texto (parse5 no crea nodo en modo fragmento). */
 function spliceRootTag(html, tag, classAttr) {
   const tagRe = new RegExp('<(' + tag + ')\\b[^>]*>', 'i');
@@ -973,9 +1027,22 @@ async function handleSave(req, res, layoutsDir, componentsCss) {
   }
   // v0.14.3: sólo hay "modo bucle" si de verdad se encontró la plantilla (loopPre.file)
   const loopActive = !!(loopHint && loopPre && loopPre.file);
-  const candidates = hasDv
+  let candidates = hasDv
     ? [absPath, ...allFiles.filter(f => f !== absPath)]
     : (loopActive ? [loopPre.file] : pageCandidates);
+  // v0.16.0 (rama estructura-fiable): si el selector trae [data-dv="N"] de ancestro,
+  // anclar el ARCHIVO a ese dv (único global) — las variantes recortadas del selector
+  // escribían en otro partial (p. ej. un div del footer aterrizaba en hero.html).
+  if (!hasDv && !loopActive) {
+    const anc = dvAncestorOf(cleanSelector);
+    if (anc) {
+      const anchored = locateUnderAncestorDv(layoutsDir, absPath, cleanSelector, anc, idx, true);
+      if (anchored && anchored.error) {
+        return sendJson(res, anchored.status, { ok: false, error: anchored.error, ...(anchored.needsDv ? { needsDv: true } : {}) });
+      }
+      if (anchored && anchored.file) candidates = [anchored.file];
+    }
+  }
   let loopInfo = null; // v0.14.1: { expr, index, count } cuando el guardado cae en la plantilla del bucle
   // v0.14.6: índice global del DOM (g) → item (floor(g/k)) + posición dentro de la plantilla (g%k)
   const loopG = Number.isInteger(body.loopIndex) ? body.loopIndex : idx;
@@ -1307,6 +1374,89 @@ function handleComponents(req, res, layoutsDir, componentsCss) {
 /* Localización compartida (archivo pedido primero, luego layouts/**)  */
 /* ------------------------------------------------------------------ */
 
+/**
+ * v0.16.0 (rama estructura-fiable): si el selector trae un segmento con
+ * [data-dv="N"] (ancestro etiquetado), devuelve { dv, segIdx } del segmento más
+ * cercano al elemento (el último con data-dv). Ese dv ancla SIEMPRE el archivo.
+ */
+function dvAncestorOf(selector) {
+  const parts = String(selector || '').split(' > ');
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const m = parts[i].match(/data-dv\s*=\s*"([^"]+)"/);
+    if (m) return { dv: m[1], segIdx: i, parts };
+  }
+  return null;
+}
+
+/**
+ * v0.16.0 (rama estructura-fiable): localiza el elemento DENTRO del ancestro
+ * data-dv="dv" (unicidad global → un solo archivo). El resto del selector
+ * (partes tras el segmento con dv) se prueba con sus variantes SOLO dentro del
+ * subárbol del ancestro — nunca se tiran segmentos con data-dv, que antes hacían
+ * caer el match en otro partial (p. ej. guardaba en hero.html lo del footer).
+ * Devuelve un target como findLayoutTarget, o { error, status }.
+ */
+function locateUnderAncestorDv(layoutsDir, absPath, fullSelector, anc, index, forWrite) {
+  const dv = anc.dv;
+  const relSelector = anc.parts.slice(anc.segIdx + 1).join(' > ');
+  const pageCandidates = pageLayoutCandidates(layoutsDir, absPath);
+  const allFiles = listLayoutFiles(layoutsDir);
+  const candidates = forWrite
+    ? pageCandidates
+    : [...pageCandidates, ...allFiles.filter(f => !pageCandidates.includes(f))];
+  let sawAncestor = false;
+  for (const file of candidates) {
+    let html;
+    try { html = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const dup = duplicateDv(html);
+    if (dup) {
+      return { error: `${DV_ATTR}="${dup}" está duplicado en ${path.relative(layoutsDir, file)}. Corrígelo antes de seguir.`, status: 400 };
+    }
+    // una sola instancia de cheerio: el nodo del ancestro y el find deben compartirla
+    const $ = cheerio.load(html, { xmlMode: false, decodeEntities: false, sourceCodeLocationInfo: true }, false);
+    let $a;
+    try { $a = $(`[${DV_ATTR}="${dv}"]`); } catch { continue; }
+    if ($a.length === 0) continue;
+    if ($a.length > 1) {
+      return { error: `${DV_ATTR}="${dv}" aparece ${$a.length} veces en ${path.relative(layoutsDir, file)}.`, status: 400 };
+    }
+    sawAncestor = true;
+    const ancNode = $a.get(0);
+    const tRanges = templateRanges(html);
+    const variants = relSelector ? selectorVariants(relSelector) : [''];
+    for (const variant of variants) {
+      let $t;
+      try { $t = variant ? $(ancNode).find(variant).eq(index) : $(ancNode); } catch { continue; }
+      if ($t.length === 0) continue;
+      const node = $t.get(0);
+      const loc = node.sourceCodeLocation;
+      if (!loc || !loc.startTag) continue;
+      const off = loc.startTag.startOffset;
+      if (offsetInRanges(tRanges, off)) continue; // dentro de {{ … }}: no es HTML real
+      return {
+        file,
+        html,
+        node,
+        usedSelector: `[${DV_ATTR}="${dv}"]` + (variant ? ' > ' + variant : ''),
+        usedDv: null,
+        cleanSelector: fullSelector,
+        inRange: isInRange(html, off),
+        fallbackGlobal: !pageCandidates.includes(file),
+        anchoredDv: dv
+      };
+    }
+  }
+  if (sawAncestor) {
+    return {
+      error: `El ancestro ${DV_ATTR}="${dv}" existe pero "${relSelector || '(el propio ancestro)'}"[${index}] no se encontró dentro de él. Si es un nodo nuevo sin etiquetar, asígnale data-dv (endpoint /assign-all etiqueta todo el archivo). Nada modificado.`,
+      status: forWrite ? 409 : 404,
+      needsDv: forWrite ? true : undefined,
+      anchoredDv: dv
+    };
+  }
+  return { error: `${DV_ATTR}="${dv}" (ancestro del selector) no encontrado en ningún layout.`, status: 404, anchoredDv: dv };
+}
+
 function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, matchCount, loopIndex, intraIndex) {
   const absPath = resolveLayoutFile(filePath, layoutsDir);
   if (!absPath || !fs.existsSync(absPath)) {
@@ -1350,6 +1500,13 @@ function findLayoutTarget(layoutsDir, filePath, selector, index, dv, forWrite, m
     // elemento literal con varios hermanos (el :nth-child existe en el código) → se sigue
     // el flujo normal, que ya resuelve por posición dentro de la página (y 409 needsDv
     // si sólo existe fuera). El 409 sólo queda para la ambigüedad entre bucles (arriba).
+  }
+  // v0.16.0 (rama estructura-fiable): si el selector trae [data-dv="N"] de ancestro,
+  // anclar SIEMPRE a ese nodo y buscar el resto dentro de él — las variantes que
+  // tiran el segmento con dv escribían en otro partial (p. ej. footer → hero).
+  if (!hasDv) {
+    const anc = dvAncestorOf(cleanSelector);
+    if (anc) return locateUnderAncestorDv(layoutsDir, absPath, cleanSelector, anc, idx, forWrite);
   }
   // v0.13.9 (issue #1): candidatos = página primero (layout + sus partials + baseof);
   // en escrituras SIN dv, ONLY ahí — si el match sólo existe fuera de la página → 409 needsDv
@@ -1583,6 +1740,122 @@ async function handleAssignId(req, res, layoutsDir) {
     file: relFile,
     selector: target.usedSelector,
     message: `${DV_ATTR}="${chosen}" asignado y guardado en disco`
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoint POST /assign-all  { filePath, dryRun? }                    */
+/*                                                                    */
+/* v0.16.0 (rama estructura-fiable): etiqueta de golpe TODOS los        */
+/* elementos del archivo (o de la PÁGINA completa — layout + partials  */
+/* + baseof — si filePath es index/list/single) que no tengan data-dv,  */
+/* estén fuera de {{ range }}/{{ if }}/{{ with }} y fuera de {{ … }}.    */
+/* Pensado para adoptar nodos puestos a mano en VSCode: un clic y ya    */
+/* son seleccionables/estilables por data-dv. dryRun devuelve diffs     */
+/* sin escribir. Tras escribir hay render check con revert.            */
+/* ------------------------------------------------------------------ */
+
+async function handleAssignAll(req, res, layoutsDir) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    return sendJson(res, 400, { ok: false, error: 'Cuerpo JSON inválido' });
+  }
+  const { filePath } = body;
+  if (!filePath || typeof filePath !== 'string') {
+    return sendJson(res, 400, { ok: false, error: 'Falta filePath' });
+  }
+  const absPath = resolveLayoutFile(filePath, layoutsDir);
+  if (!absPath || !fs.existsSync(absPath)) {
+    return sendJson(res, 404, { ok: false, error: `Archivo de layout no encontrado: ${filePath}` });
+  }
+  const isPage = /^(index\.html|_default[\\/](list|single)\.html)$/.test(path.relative(layoutsDir, absPath).split(path.sep).join('/'));
+  const files = isPage ? pageLayoutCandidates(layoutsDir, absPath) : [absPath];
+
+  // Auditoría previa: un dv duplicado en cualquier archivo bloquea
+  for (const f of files) {
+    let html;
+    try { html = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    const dup = duplicateDv(html);
+    if (dup) {
+      return sendJson(res, 400, { ok: false, error: `${DV_ATTR}="${dup}" duplicado en ${path.relative(layoutsDir, f).split(path.sep).join('/')}. Corrígelo antes de etiquetar.` });
+    }
+  }
+
+  const firstDv = nextDvIdGlobal(layoutsDir); // unicidad global
+  // v0.16.0: un partial llamado dentro de un {{ range }} (p. ej. boton-cta.html) se
+  // repite en el DOM → NUNCA lleva data-dv; se omite entero.
+  const rangeCallers = partialRangeCallers(layoutsDir, files);
+  const skipped = [];
+  const results = [];
+  const originals = new Map();
+  for (const f of files) {
+    if (rangeCallers.has(f)) {
+      skipped.push({ file: path.relative(layoutsDir, f).split(path.sep).join('/'), reason: 'llamado dentro de {{ range }}' });
+      continue;
+    }
+    const html = fs.readFileSync(f, 'utf8');
+    const { html: out, assigned } = assignAllDvInHtml(html, firstDv);
+    originals.set(f, html);
+    if (assigned.length) {
+      results.push({
+        file: path.relative(layoutsDir, f).split(path.sep).join('/'),
+        assigned,
+        diff: lineDiff(html, out)
+      });
+    }
+  }
+
+  if (body.dryRun === true) {
+    return sendJson(res, 200, {
+      ok: true,
+      dryRun: true,
+      count: results.reduce((a, r) => a + r.assigned.length, 0),
+      results: results.map(r => ({ file: r.file, assigned: r.assigned, diff: r.diff })),
+      skipped
+    });
+  }
+
+  if (results.length === 0) {
+    return sendJson(res, 200, { ok: true, count: 0, results: [], message: 'Todos los elementos ya tenían data-dv' });
+  }
+
+  // escribir de verdad (writeGuarded: las plantillas {{ }} deben quedar intactas)
+  const writtenFiles = [];
+  for (const r of results) {
+    const file = path.join(layoutsDir, r.file);
+    const html = originals.get(file);
+    const { html: out } = assignAllDvInHtml(html, firstDv);
+    const w = writeGuarded(file, html, out);
+    if (!w.ok) {
+      for (const [f, orig] of writtenFiles) { try { fs.writeFileSync(f, orig, 'utf8'); } catch { /* best effort */ } }
+      return sendJson(res, w.status, { ok: false, error: w.error });
+    }
+    writtenFiles.push([file, html]);
+  }
+
+  // render check con revert de TODO si Hugo falla
+  const projectRoot = path.dirname(layoutsDir);
+  const hasHugoCfg = HUGO_CONFIG_FILES.some(f => fs.existsSync(path.join(projectRoot, f)));
+  const hugoBin = whichHugo();
+  if (hasHugoCfg && hugoBin) {
+    const chk = hugoRenderCheck(projectRoot, hugoBin);
+    if (!chk.ok) {
+      for (const [f, orig] of writtenFiles) { try { fs.writeFileSync(f, orig, 'utf8'); } catch { /* best effort */ } }
+      return sendJson(res, 500, {
+        ok: false,
+        error: 'Hugo no compila tras etiquetar (revertido automáticamente): ' + chk.error
+      });
+    }
+  }
+
+  return sendJson(res, 200, {
+    ok: true,
+    count: results.reduce((a, r) => a + r.assigned.length, 0),
+    results: results.map(r => ({ file: r.file, assigned: r.assigned })),
+    skipped,
+    message: `data-dv asignado a ${results.reduce((a, r) => a + r.assigned.length, 0)} elemento(s)`
   });
 }
 
@@ -2151,6 +2424,8 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
   const allVars = [];
   const warnings = [];
   let deleted = false;
+  let strippedDvs = []; // v0.16.0: data-dv pegados quitados/reasignados (rama estructura-fiable)
+  let dvMoves = [];     // v0.16.0: data-dv que aterrizaron en otro tag
 
   if (segments.length === 0) {
     // Estructura vacía = borrar la sección (misma guarda de bloques que /delete)
@@ -2201,13 +2476,16 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
       }
     }
     let newHtml = parts.join('\n');
-    // data-dv: heredados por matching con el subárbol viejo + nuevos en las raíces nuevas
+    // data-dv: heredados por matching con el subárbol viejo + nuevos en TODOS los nodos nuevos
+    // (v0.16.0, rama estructura-fiable: assignNew; los dv pegados ajenos se strippean y reasignan)
     const firstDvGlobal = nextDvIdGlobal(layoutsDir); // v0.13.9: unicidad global
     const matched = useHtml
-      ? matchDvSplice(newHtml, rootHtml, firstDvGlobal, { assignNewRoots: !inRange, showClasses: body.classes === true })
+      ? matchDvSplice(newHtml, rootHtml, firstDvGlobal, { assignNew: !inRange, assignNewRoots: !inRange, showClasses: body.classes === true })
       : matchDvIntoFragment(newHtml, rootHtml, firstDvGlobal, { assignNewRoots: !inRange });
     newHtml = matched.html;
     assignedDvs.push(...matched.assigned);
+    strippedDvs = matched.strippedDvs || []; // v0.16.0
+    dvMoves = matched.dvMoves || [];         // v0.16.0
 
     // v0.14.0 (modo html): si el resultado es semánticamente idéntico a la sección
     // original (apply sin tocar, sólo re-formateado), se conserva el original
@@ -2280,6 +2558,8 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
       file: relFile,
       deleted,
       assignedDvs,
+      strippedDvs, // v0.16.0: data-dv pegados que se quitaron/reasignaron
+      dvMoves,     // v0.16.0: data-dv que aterrizaron en otro tag (reordenaciones)
       insertedVars: mdResult ? mdResult.inserted : [],
       unusedVars: mdResult ? mdResult.unused : [],
       mdSkippedInRange,
@@ -2347,6 +2627,8 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     dv: target.usedDv,
     deleted,
     assignedDvs,
+    strippedDvs, // v0.16.0
+    dvMoves,     // v0.16.0
     insertedVars: mdResult ? mdResult.inserted : [],
     unusedVars: mdResult ? mdResult.unused : [],
     contentFile: contentFile || null,
@@ -2415,6 +2697,11 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetV
 
     if (req.method === 'POST' && url.pathname === '/assign-id') {
       await handleAssignId(req, res, layoutsDir);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/assign-all') {
+      await handleAssignAll(req, res, layoutsDir);
       return;
     }
 
@@ -2558,6 +2845,9 @@ module.exports = {
   pageLayoutCandidates,
   nextDvIdGlobal,
   withDvNextMarkerAtLeast,
+  assignAllDvInHtml, // v0.16.0 (rama estructura-fiable)
+  dvAncestorOf,      // v0.16.0
+  locateUnderAncestorDv, // v0.16.0
   spliceDvAttr,
   spliceDvAttrRoot,
   spliceDvAndClassAttr,
