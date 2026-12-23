@@ -2,6 +2,23 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.16.0] - 2026-12-23 — Estructura fiable (rama `estructura-fiable`): dv pegados se reasignan, nodos nuevos reciben dv, save anclado por ancestro, `/assign-all`
+
+### Corregido (bugs cazados en osteo, reproducidos con curl antes de tocar nada)
+- **Nodo nuevo "robaba" el data-dv al hermano con `{{ range }}`:** `matchDvSplice` emparejaba hermanos sólo por tag+id+texto plano; un `<div>` vacío insertado antes del `<div>` del bucle se llevaba su dv y el del range quedaba sin id. Ahora la puntuación mira las plantillas `{{ … }}` del contenido **profundo** del nodo (recursivo) y **descarta** candidatos cuando uno tiene `{{ … }}` y el otro no; las plantillas iguales puntúan +3, un dv entrante fuerza el match (+100), id +2, texto +1, atributo clave compartido +1.
+- **Pegar HTML con `data-dv` ajeno creaba un duplicado global silencioso** (o 400 si ya existía en el archivo). Ahora el puente **quita y reasigna** esos dv solos (`strippedDvs` en la respuesta del dryRun/apply): nunca 400 por dv pegado, nunca duplicado global. Si el dv existe en la sección original y sólo hay una aparición en la nueva (el nodo se movió), se conserva.
+- **`/save` con `[data-dv]` de ancestro podía escribir en otro partial:** las variantes recortadas del selector (`div[data-dv="101"] > div` → `div`) matcheaban antes en un partial anterior (hero.html) y la clase se iba al dv=11 del hero. Ahora, si el selector trae `data-dv` de ancestro, el puente ancla **siempre** a ese nodo (único global) y busca el resto sólo dentro de él (`locateUnderAncestorDv`); en `/save` los candidatos quedan fijados al archivo del ancestro. Sin match dentro → 409/404 con aviso, nunca fallback a otro archivo.
+- **`pageLayoutCandidates` no expandía los partials de `baseof.html`:** header/footer (llamados desde baseof) no eran candidatos de la página; ahora se recorren en BFS (baseof queda al final, como antes).
+
+### Añadido
+- **Nodos nuevos reciben `data-dv` al aplicar Estructura** (`assignNew`, fuera de `{{ range }}/{{ if }}` y de bloques `{{ … }}` abiertos): poner un `<div>` nuevo en la pestaña Estructura ya deja el nodo etiquetado y estilizable después. La respuesta trae `assignedDvs`, `strippedDvs` y `dvMoves` (dv que aterrizaron en otro tag, p. ej. al reordenar).
+- **`POST /assign-all { filePath, dryRun? }`:** etiqueta de golpe **todos** los elementos sin `data-dv` de la página (si `filePath` es `index.html`/`_default/list|single.html`: layout + partials + baseof) o del archivo pedido. Fuera de `{{ range }}/{{ if }}/{{ with }}`, fuera de strings `{{ … }}` y fuera de partials llamados dentro de un `{{ range }}` (esos quedan en `skipped` con motivo). Unicidad global, marcador `dv-next` que avanza, guarda de plantillas, `dryRun` con diffs, render check con revert si Hugo falla. Pensado para adoptar nodos puestos a mano en VSCode: un clic y ya son seleccionables.
+- **Panel:** botón **«Etiquetar página sin data-dv»** en el menú ⋯ info; al **pegar** en el editor de Estructura se quitan los `data-dv` del portapapeles (el puente también los reasigna, pero la vista queda limpia); toasts al aplicar con `strippedDvs`/`dvMoves`.
+
+### Tests
+- 14 nuevos en `test/estructura-fiable.test.js` (unitarios de `matchDvSplice`: robo de dv, dv ajeno/duplicado, mover dentro de la sección, nodo nuevo dentro de `{{ if }}`; E2E del puente: save anclado por ancestro, apply con div nuevo + save posterior por dv, dv pegado, reordenar, `/assign-all` con dryRun/duplicados, `dvAncestorOf`, cliente servido). **163 en verde.**
+- E2E curl sobre osteo con el puente de la rama (puerto 3001, sin tocar el dev): apply real mete `data-dv="128"` en el div nuevo y conserva el 104 del `{{ range }}`; save por dv y anclado por ancestro caen en `partials/footer.html` (antes en hero); `/assign-all` dryRun → 13 asignaciones y salta `boton-cta.html`/`icono.html` (llamados en `{{ range }}`).
+
 ## [0.15.0] - 2026-12-22 — Estructura segura: anchors semánticos en bucles + diff antes de aplicar
 
 ### Añadido
