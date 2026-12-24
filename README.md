@@ -69,7 +69,7 @@ npx devtools dev                   # bridge + hugo server + css watch (si hay ta
 npx devtools bridge
 ```
 
-Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para abrir el panel.
+Luego abre `http://localhost:1313`, pulsa el botón flotante (círculo negro, centrado a la derecha) y haz clic en cualquier elemento para abrir el panel. El botón es opcional: con `{"ui":{"floatButton":false}}` en `devtools.config.json` no se crea (el puente lo sirve en `GET /ui-config`) y la inspección se activa sólo con **⌥E / Alt+E** (v0.20.0).
 
 Atajos de teclado: **`Alt+E`** (⌥E en Mac) **activa/desactiva el modo inspección**, igual que el botón flotante · **`Esc`** cierra el panel si está abierto · **con el panel abierto, `↑` sube al elemento padre y `↓` vuelve al hijo** (v0.14.4, hasta `<body>`, que también se puede seleccionar y estilar — cae en `layouts/_default/baseof.html`; v0.14.5: al llegar al elemento clicado, `↓` sigue bajando al primer hijo; dentro de los editores del panel se navega con `⌥+↑`/`⌥+↓`, las flechas solas mueven el caret). Ojo: mientras la consola de DevTools tenga el foco, los atajos van a la consola y no lleguen a la página — haz clic en la página antes de pulsarlos.
 

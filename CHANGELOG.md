@@ -2,6 +2,16 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.20.0] - 2026-12-24 — Botón flotante opcional (rama `sin-boton-flotante`): `{"ui":{"floatButton":false}}` en `devtools.config.json`
+
+### Añadido
+- **Nuevo endpoint `GET /ui-config`** → `{ floatButton }` (por defecto `true`), leyendo la sección `"ui"` de `devtools.config.json`.
+- **El botón flotante del inspector es opcional:** el cliente consulta `/ui-config` al arrancar y sólo crea el botón si `floatButton !== false` (si el puente no responde, botón por defecto). Con `{"ui":{"floatButton":false}}` el modo inspección se activa **sólo con ⌥E / Alt+E**. Los handlers del botón tienen guard para `null`.
+
+### Tests
+- 2 nuevos en `test/sin-boton.test.js` (`/ui-config` por defecto y con flag `false`; cliente servido con la condición y los guards). **174 en verde.**
+- E2E en Chromium real sobre osteo con `floatButton:false`: `/ui-config` → `false`, `botonEnDOM: false`, ⌥E → cursor `crosshair`, clic en elemento → panel abierto, 2º ⌥E → todo cerrado.
+
 ## [0.19.2] - 2026-12-24 — Fix del caret "loco" introducido en v0.19.0 (rama `ui-caret-fix`)
 
 ### Corregido
