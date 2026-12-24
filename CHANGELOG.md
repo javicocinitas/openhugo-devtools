@@ -2,6 +2,18 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.18.0] - 2026-12-24 — Avisos claros (rama `estructura-avisos`): variables locales no definidas y error real de Hugo en el render check
+
+### Añadido
+- **`POST /structure-apply` avisa en `warnings` (ya en el dryRun, antes de escribir)** si el HTML nuevo usa variables locales `$x` que no se definen en el archivo destino: el aviso nombra la variable, el archivo (`partials/problemas.html`) y **dónde se define en la página** (`partials/hero.html`), con la solución (`{{ $x := … }}` al inicio del partial o `.Params` directo). Caso real de osteo: pegar un bloque con `{{ $ayuda.texto }}` en la sección problemas.
+
+### Corregido
+- **`hugoRenderCheck` ya no usa `--quiet`:** con `--quiet` Hugo no imprime nada y el 500 decía "hugo terminó con código 1"; ahora el error devuelto es el real de Hugo con **archivo:línea y causa** (p. ej. `layouts/partials/problemas.html:4:1: undefined variable "$ayuda"`), con el revert automático igual que antes.
+
+### Tests
+- 3 nuevos en `test/estructura-avisos.test.js` (warning de `$ayuda` con origen en hero.html + dryRun no escribe; variable definida en el mismo archivo → sin warning; render check con hugo real → 500 con error real y archivo revertido). **168 en verde.**
+- E2E curl sobre osteo con la rama (puerto 3001): dryRun del bloque pegado en dv=30 → warning con `$ayuda`/`hero.html`; apply real → 500 con `problemas.html:4:1: undefined variable "$ayuda"` y `git diff` vacío (revert OK).
+
 ## [0.17.0] - 2026-12-24 — Estructura fiel (rama `estructura-fiel`): la vista conserva la indentación original y el diff sólo muestra lo editado
 
 ### Cambiado

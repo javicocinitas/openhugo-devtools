@@ -674,7 +674,10 @@ const HUGO_CONFIG_FILES = ['hugo.toml', 'hugo.yaml', 'hugo.yml', 'config.toml', 
 function hugoRenderCheck(projectRoot, hugoBin) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'openhugo-render-'));
   try {
-    const r = spawnSync(hugoBin, ['--quiet', '--destination', tmp], { cwd: projectRoot, encoding: 'utf8', timeout: 30000 });
+    // v0.18.0 (rama estructura-avisos): SIN --quiet — con --quiet Hugo no imprime el
+    // error real y sólo se ve "hugo terminó con código 1". Sin --quiet imprime
+    // "ERROR error building site: "archivo:línea": ... undefined variable "$x""
+    const r = spawnSync(hugoBin, ['--destination', tmp], { cwd: projectRoot, encoding: 'utf8', timeout: 30000 });
     if (r.error) return { ok: false, error: 'no se pudo ejecutar hugo: ' + r.error.message };
     if (r.status !== 0) {
       const log = String(r.stderr || '') + '\n' + String(r.stdout || '');
@@ -2486,6 +2489,35 @@ async function handleStructureApply(req, res, layoutsDir, contentDir, emmetSnipp
     assignedDvs.push(...matched.assigned);
     strippedDvs = matched.strippedDvs || []; // v0.16.0
     dvMoves = matched.dvMoves || [];         // v0.16.0
+
+    // v0.18.0 (rama estructura-avisos): avisar YA en el diff si el HTML nuevo usa
+    // variables locales $x que no se definen en este archivo — Hugo fallaría al
+    // renderizar ("undefined variable $x") y el render check lo revertiría después.
+    {
+      const definedLocals = new Set([...target.html.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)].map(m => m[1]));
+      const usedLocals = new Set();
+      for (const t of newHtml.matchAll(/\{\{-?[\s\S]*?-?\}\}/g)) {
+        for (const v of t[0].matchAll(/\$([A-Za-z_]\w*)/g)) usedLocals.add(v[1]);
+      }
+      const definedElsewhere = new Map(); // var → archivo de la página donde se define
+      // candidatos de la PÁGINA pedida (index → todos sus partials, p. ej. hero.html),
+      // no sólo los del partial destino: las variables locales se definen al inicio de
+      // cada partial y se comparten por la página
+      const askedAbs = resolveLayoutFile(filePath, layoutsDir) || target.file;
+      const searchFiles = new Set([...pageLayoutCandidates(layoutsDir, askedAbs), target.file]);
+      for (const f of searchFiles) {
+        if (f === target.file) continue;
+        let h; try { h = fs.readFileSync(f, 'utf8'); } catch { continue; }
+        for (const m of h.matchAll(/\{\{-?\s*\$([A-Za-z_]\w*)\s*:=/g)) {
+          if (!definedElsewhere.has(m[1])) definedElsewhere.set(m[1], path.relative(layoutsDir, f).split(path.sep).join('/'));
+        }
+      }
+      for (const v of usedLocals) {
+        if (definedLocals.has(v)) continue;
+        const where = definedElsewhere.get(v);
+        warnings.push(`{{ $${v} }} se usa pero no se define en ${relFile}` + (where ? ` (se define en ${where})` : ' ni en ningún layout de la página') + ' — Hugo fallará al renderizar ("undefined variable"). Añade {{ $' + v + ' := … }} al inicio del partial o usa .Params directamente.');
+      }
+    }
 
     // v0.14.0 (modo html): si el resultado es semánticamente idéntico a la sección
     // original (apply sin tocar, sólo re-formateado), se conserva el original
