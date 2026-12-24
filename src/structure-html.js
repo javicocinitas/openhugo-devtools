@@ -183,9 +183,13 @@ function makeBuilder() {
  * había ni un espacio (hueco vacío), van en la MISMA línea (un salto añadiría un
  * espacio en el render); si había whitespace, va en línea nueva (el salto lo
  * sustituye). inline=true → el nodo va pegado a la línea actual.
+ * v0.17.0 (rama estructura-fiel): `indent` conserva el whitespace original del
+ * hueco previo (indentación real del archivo), para que la vista sirva el archivo
+ * tal cual está escrito y el diff de un apply muestre sólo lo realmente editado
+ * (antes se re-indentaba todo a 2 espacios y el diff salía todo en rojo/verde).
  */
-function serializeNode(node, html, opts, depth, b, inline) {
-  const ind = inline ? '' : '  '.repeat(depth);
+function serializeNode(node, html, opts, depth, b, inline, indent) {
+  const ind = inline ? '' : (indent != null ? indent : '  '.repeat(depth));
   if (node.type === 'comment') {
     const t = html.slice(node.start, node.end);
     if (inline) b.append(t); else b.line(ind + t);
@@ -210,10 +214,18 @@ function serializeNode(node, html, opts, depth, b, inline) {
     return;
   }
 
+  // v0.17.0: whitespace tras el primer salto del hueco = indentación original de la línea
+  const leadOf = (gap) => {
+    const nl = gap.indexOf('\n');
+    if (nl === -1) return null;
+    const m = gap.slice(nl + 1).match(/^\s*/);
+    return m ? m[0] : '';
+  };
   let cursor = innerStart;
   let pendingInline = false; // el siguiente nodo va pegado (hueco vacío o texto sin ws final)
   for (const k of kids) {
     const gap = html.slice(cursor, k.start);
+    const lead = leadOf(gap); // indentación original (v0.17.0); null si no hay salto
     if (gap.length === 0) {
       pendingInline = true;
     } else if (!gap.trim()) {
@@ -224,10 +236,10 @@ function serializeNode(node, html, opts, depth, b, inline) {
       // si el hueco no termina en whitespace.
       const startsWS = /^\s/.test(gap), endsWS = /\s$/.test(gap);
       if (!startsWS) b.append(gap.replace(/\s+/g, ' '));
-      else b.line('  '.repeat(depth + 1) + gap.trim().replace(/\s+/g, ' '));
+      else b.line((lead != null ? lead : '  '.repeat(depth + 1)) + gap.trim().replace(/\s+/g, ' '));
       pendingInline = !endsWS;
     }
-    serializeNode(k, html, opts, depth + 1, b, pendingInline);
+    serializeNode(k, html, opts, depth + 1, b, pendingInline, lead); // v0.17.0: conserva la indentación original (null → 2 espacios)
     pendingInline = false;
     cursor = k.end;
   }
@@ -236,8 +248,9 @@ function serializeNode(node, html, opts, depth, b, inline) {
   else if (!tail.trim()) pendingInline = false;
   else {
     const startsWS = /^\s/.test(tail), endsWS = /\s$/.test(tail);
+    const lead = leadOf(tail);
     if (!startsWS) b.append(tail.replace(/\s+/g, ' '));
-    else b.line('  '.repeat(depth + 1) + tail.trim().replace(/\s+/g, ' '));
+    else b.line((lead != null ? lead : '  '.repeat(depth + 1)) + tail.trim().replace(/\s+/g, ' '));
     pendingInline = !endsWS;
   }
 
@@ -262,7 +275,7 @@ function serializeRootHtml(rootInfo, html, opts) {
   const frag = parseFragment(html, rootInfo.start, rootInfo.end);
   const rootEl = frag.children.find(c => c.type === 'tag') || null;
   const b = makeBuilder();
-  if (rootEl) serializeNode(rootEl, html, o, 0, b, false);
+  if (rootEl) serializeNode(rootEl, html, o, 0, b, false, ''); // v0.17.0: raíz sin indent
   return {
     html: b.str + '\n',
     classCount: rootEl ? countClassesCheerioish(rootEl, html) : 0,

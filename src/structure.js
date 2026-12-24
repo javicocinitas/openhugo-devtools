@@ -651,7 +651,11 @@ function dotExprInsideBlock(html) {
     const opener = expr.match(/^(range|if|with|block|define)\b/);
     const isEnd = /^end$/.test(expr);
     const dotChanged = stack.filter(k => k === 'range' || k === 'with').length;
-    if (!opener && !isEnd && dotChanged > 0 && expr.startsWith('.')) return expr;
+    // v0.17.0: dentro de range/with sólo rompen las expr de PÁGINA (.Params/.Site no
+    // existen en el item). Un `.campo` simple (p. ej. {{ .pregunta }}) es del item del
+    // bucle y es legítimo — antes daba falso positivo y warning rojo en secciones como
+    // el FAQ de contacto. El render check post-apply sigue siendo la guarda real.
+    if (!opener && !isEnd && dotChanged > 0 && /^\.(Params|Site)\b/.test(expr)) return expr;
     if (opener) stack.push(opener[1]);
     else if (isEnd && stack.length) stack.pop();
   }
