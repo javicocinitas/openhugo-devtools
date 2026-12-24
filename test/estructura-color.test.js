@@ -35,6 +35,11 @@ test('cliente servido: las cajas de código son opacas y SIN borde (v0.19.1)', (
   const wrap = js.match(/\.vi-code-wrap\s*\{([^}]*)\}/);
   assert.ok(wrap && /background:\s*#0b1220/.test(wrap[1]), 'vi-code-wrap con fondo sólido');
   assert.ok(wrap && !/border\s*:/.test(wrap[1]), 'v0.19.1: vi-code-wrap sin borde (border-radius no cuenta)');
+  // v0.19.2 (ui-caret-fix): el wrap NO lleva padding — va en los hijos, para que el pre
+  // (absolute inset:0) y el textarea (flujo) compartan caja y el caret cuadre con el pintado
+  assert.ok(wrap && !/padding\s*:/.test(wrap[1]), 'v0.19.2: vi-code-wrap sin padding (evita desfase pre/textarea de 10px)');
+  assert.ok(/scrollbar-gutter:\s*stable/.test(js), 'v0.19.2: scrollbar-gutter estable en pre y textarea');
+  assert.ok(/padding:\s*8px 10px 6px/.test(js), 'v0.19.2: el padding horizontal vive en los hijos del wrap');
   for (const sel of ['.vi-diff', '.vi-preview']) {
     const m = js.match(new RegExp(sel.replace('.', '\\.') + '\\s*\\{([^}]*)\\}'));
     assert.ok(m && /background:\s*#0b1220/.test(m[1]), sel + ' opaco');
