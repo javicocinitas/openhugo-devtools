@@ -2,6 +2,15 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.20.1] - 2026-12-24 — Caja del diff opaca (rama `diff-opaco`)
+
+### Corregido
+- La fila de botones del diff (**Descartar / Aplicar de verdad**, `#vi-diff-actions`) tenía `background` transparente → se mezclaba con lo de detrás. Ahora fondo sólido `#0b1220` con borde superior separador.
+- El diff y el preview pasan a `position: relative; z-index: 2`: el pre del resaltado del editor (absolute) se pintaba **encima** de la caja del diff y el texto del editor se veía a través. Ahora la caja tapa bien. El diff además lleva `margin-top: 8px` para separarse del editor.
+
+### Tests
+- Assert nuevo (vi-diff-actions opaco, vi-diff con z-index). **175 en verde.** E2E en Chromium real: `z-index: 2`, fondo `rgb(11,18,32)` en diff y botones; screenshot OK.
+
 ## [0.20.0] - 2026-12-24 — Botón flotante opcional (rama `sin-boton-flotante`): `{"ui":{"floatButton":false}}` en `devtools.config.json`
 
 ### Añadido

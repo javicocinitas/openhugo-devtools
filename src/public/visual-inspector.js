@@ -462,7 +462,11 @@
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #334155; border-radius: 8px; font-size: 12px; background: #1e293b; color: #e2e8f0; box-sizing: border-box; }
       /* v0.19.1: sin borde (fondo sólido #0b1220 ya separa la caja) */
       .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 170px; overflow-y: auto; color: #cbd5e1; } /* v0.13.15 (#10): wrap suave */
-      .vi-diff { margin: 0; padding: 10px 12px; background: #0b1220; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 220px; overflow-y: auto; color: #cbd5e1; } /* v0.15.0: diff antes de aplicar; v0.19.1: sin borde */
+      .vi-diff { position: relative; z-index: 2; margin: 8px 0 0; padding: 10px 12px; background: #0b1220; border-radius: 8px 8px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 220px; overflow-y: auto; color: #cbd5e1; } /* v0.15.0: diff; v0.19.1: sin borde; v0.20.1: opaca, separada del editor (margin-top) y POR ENCIMA del pre del highlight (z-index: el pre es absolute y se pintaba encima del diff → se mezclaba) */
+      /* v0.20.1 (rama diff-opaco): la fila de botones del diff (Descartar / Aplicar de verdad)
+         era transparente (rgba(0,0,0,0)) y se mezclaba con lo de detrás → fondo sólido */
+      #vi-diff-actions { position: relative; z-index: 2; background: #0b1220; border-top: 1px solid #1e293b; border-radius: 0 0 8px 8px; padding: 8px 12px 10px; margin: 0; flex: none; }
+      .vi-preview { position: relative; z-index: 2; } /* v0.20.1: igual que el diff, por encima del pre */
       .vi-diff .add { color: #34d399; }
       .vi-diff .del { color: #f87171; }
       .vi-diff .vi-block-title { font-weight: 700; font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 6px; }
