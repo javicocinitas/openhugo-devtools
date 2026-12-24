@@ -53,6 +53,15 @@ test('cliente servido: scrollbar minimal en la gama del editor (v0.19.1)', () =>
   assert.ok(/scrollbar-width:\s*thin/.test(js) && /scrollbar-color:\s*#334155/.test(js), 'Firefox thin #334155');
 });
 
+test('cliente servido: la fila de botones del diff es opaca (v0.20.1, rama diff-opaco)', () => {
+  const js = fs.readFileSync(SRC, 'utf8');
+  const m = js.match(/#vi-diff-actions\s*\{([^}]*)\}/);
+  assert.ok(m && /background:\s*#0b1220/.test(m[1]), 'vi-diff-actions con fondo sólido (antes rgba(0,0,0,0))');
+  assert.ok(m && /border-top/.test(m[1]), 'separador superior con el diff');
+  const d = js.match(/\.vi-diff\s*\{([^}]*)\}/);
+  assert.ok(d && /z-index:\s*2/.test(d[1]), 'v0.20.1: el diff va por encima del pre del highlight (z-index), no se mezcla');
+});
+
 test('tokenizador: en el regex servido los comentarios van antes que las plantillas y los tags', () => {
   const js = fs.readFileSync(SRC, 'utf8');
   const line = js.split('\n').find(l => l.includes('const re = /') && l.includes('\\/\\*'));
