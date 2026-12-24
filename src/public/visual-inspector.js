@@ -374,9 +374,14 @@
       /* Caja de código: fondo sólido y borde (v0.19.0, rama estructura-color: antes era
          transparente y se mezclaba con el fondo del panel / la web al aparecer cambios) */
       /* v0.19.1 (rama ui-ajustes): sin borde en las cajas de texto (el fondo sólido ya las separa) */
-      .vi-code-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; background: #0b1220; border-radius: 8px; padding: 0 10px 6px; }
+      /* v0.19.2 (rama ui-caret-fix): el wrap SIN padding — el padding va en los hijos
+         (pre absolute + textarea en flujo). Si el wrap tuviera padding, el pre (inset:0)
+         cubriría también ese padding y el textarea empezaría después → el texto pintado
+         quedaría desplazado respecto al caret real (cursor "loco", 10px de desfase). */
+      .vi-code-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; background: #0b1220; border-radius: 8px; }
       .vi-highlight, .vi-textarea {
-        width: 100%; min-height: 150px; margin: 0; padding: 8px 0 0; /* aire bajo el selector de la cabecera */
+        width: 100%; min-height: 150px; margin: 0; padding: 8px 10px 6px; /* v0.19.2: padding horizontal AQUÍ (no en el wrap) para que pre y textarea compartan caja; aire bajo la cabecera */
+        scrollbar-gutter: stable; /* v0.19.2: reserva la scrollbar en pre y textarea → el texto pintado no se desfase cuando aparece */
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 14px; font-weight: 600; line-height: 1.5;
         /* v0.13.15 (#10 corregido): wrap ENTRE clases (nunca partidas por la mitad salvo
@@ -435,7 +440,8 @@
          (pre detrás del textarea transparente, como en la pestaña Estilo). Métricas idénticas
          en pre y textarea para que el texto quede pixel-perfecto alineado. */
       .vi-emmet-hl, .vi-textarea-emmet {
-        width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none;
+        width: 100%; min-height: 280px; margin: 0; padding: 8px 10px 6px; border: none; outline: none; /* v0.19.2: padding horizontal aquí (no en el wrap) */
+        scrollbar-gutter: stable; /* v0.19.2: misma reserva de scrollbar que el textarea → alineado */
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; font-weight: 400; line-height: 1.7;
         white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; /* v0.13.15 (#10): wrap entre tokens, sin scroll horizontal */
         box-sizing: border-box; flex: 1;
