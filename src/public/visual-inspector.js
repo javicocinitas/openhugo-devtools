@@ -343,6 +343,12 @@
     const style = document.createElement('style');
     style.textContent = `
       :host { font-family: system-ui, sans-serif; font-size: 13px; color: #e2e8f0; color-scheme: dark; }
+      /* v0.19.1 (rama ui-ajustes): scrollbar minimal en la gama del editor (gris azulado #334155 sobre transparente) */
+      ::-webkit-scrollbar { width: 8px; height: 8px; }
+      ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+      ::-webkit-scrollbar-thumb:hover { background: #475569; }
+      ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+      * { scrollbar-width: thin; scrollbar-color: #334155 transparent; }
       #${PANEL_ID} {
         position: fixed; right: 24px; top: 50%; transform: translateY(-50%);
         width: min(360px, calc(100vw - 32px)); height: 500px; max-height: calc(100vh - 32px);
@@ -367,7 +373,8 @@
       .vi-plain strong { color: #e2e8f0; font-weight: 600; }
       /* Caja de código: fondo sólido y borde (v0.19.0, rama estructura-color: antes era
          transparente y se mezclaba con el fondo del panel / la web al aparecer cambios) */
-      .vi-code-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; background: #0b1220; border: 1px solid #334155; border-radius: 8px; padding: 0 10px 6px; }
+      /* v0.19.1 (rama ui-ajustes): sin borde en las cajas de texto (el fondo sólido ya las separa) */
+      .vi-code-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; background: #0b1220; border-radius: 8px; padding: 0 10px 6px; }
       .vi-highlight, .vi-textarea {
         width: 100%; min-height: 150px; margin: 0; padding: 8px 0 0; /* aire bajo el selector de la cabecera */
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -437,7 +444,7 @@
       .vi-textarea-emmet { position: relative; z-index: 1; background: transparent; color: transparent; caret-color: #e2e8f0; resize: none; overflow-y: auto; }
       /* Paleta de sintaxis (fondo oscuro): HTML en azul, plantillas Hugo en ámbar,
          bloques de control en violeta, comentarios en gris */
-      .sx-tag     { color: #60a5fa; }                    /* <div> </section> nombre y signos */
+      .sx-tag     { color: #bfdbfe; }                    /* <div> </section> nombre y signos — v0.19.1: azul más claro (contraste) */
       .sx-attr    { color: #7dd3fc; }                    /* class= href= … */
       .sx-str     { color: #86efac; }                    /* "valor" de atributo */
       .sx-tpl     { color: #fbbf24; }                    /* {{ .campo }} {{ $x }} {{ partial … }} */
@@ -447,8 +454,9 @@
       .vi-classes-toggle:hover { color: #e2e8f0; }
       .vi-classes-toggle input { accent-color: #3b82f6; margin: 0; }
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #334155; border-radius: 8px; font-size: 12px; background: #1e293b; color: #e2e8f0; box-sizing: border-box; }
-      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #475569; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 170px; overflow-y: auto; color: #cbd5e1; } /* v0.13.15 (#10): wrap suave; v0.19.0: borde más visible (fondo sólido ya) */
-      .vi-diff { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #475569; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 220px; overflow-y: auto; color: #cbd5e1; } /* v0.15.0: diff antes de aplicar; v0.19.0: caja opaca con borde visible */
+      /* v0.19.1: sin borde (fondo sólido #0b1220 ya separa la caja) */
+      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 170px; overflow-y: auto; color: #cbd5e1; } /* v0.13.15 (#10): wrap suave */
+      .vi-diff { margin: 0; padding: 10px 12px; background: #0b1220; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 220px; overflow-y: auto; color: #cbd5e1; } /* v0.15.0: diff antes de aplicar; v0.19.1: sin borde */
       .vi-diff .add { color: #34d399; }
       .vi-diff .del { color: #f87171; }
       .vi-diff .vi-block-title { font-weight: 700; font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 6px; }

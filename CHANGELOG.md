@@ -2,6 +2,16 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.19.1] - 2026-12-24 — Ajustes de UI del panel (rama `ui-ajustes`)
+
+### Cambiado
+- Tag HTML del resaltado de Estructura en **azul más claro** (`#bfdbfe`, antes `#60a5fa`): más contraste sobre el fondo `#0b1220`.
+- **Sin borde en las cajas de texto**: `.vi-code-wrap`, `.vi-preview` y `.vi-diff` sólo con fondo sólido `#0b1220` (el borde ya no aportaba nada).
+- **Scrollbar minimal** dentro del panel: 8 px con thumb `#334155` (hover `#475569`) y track transparente en WebKit; `scrollbar-width: thin` + `scrollbar-color` en Firefox. Antes salía la barra ancha gris por defecto.
+
+### Tests
+- Ajustados los de `test/estructura-color.test.js` (nuevo color del tag, cajas sin `border:`, scrollbar thin). **172 en verde.** E2E en Chromium real sobre osteo: `sx-tag` = `rgb(191,219,254)`, caja `0px none`, `scrollbarWidth: thin`.
+
 ## [0.19.0] - 2026-12-24 — Color en la pestaña Estructura (rama `estructura-color`): resaltado de sintaxis HTML + cajas de código opacas
 
 ### Añadido
