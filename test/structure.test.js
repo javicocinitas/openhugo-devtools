@@ -642,7 +642,11 @@ test('el cliente avisa si el round-trip servido no es válido (issue #6)', async
 
 test('dotExprInsideBlock (issue #7): detecta expr con . dentro de range/with; no fuera, no con $var, no en if suelto', () => {
   assert.strictEqual(dotExprInsideBlock('<p>{{ .Params.titulo }}</p>'), null);
-  assert.strictEqual(dotExprInsideBlock('{{ range .Pages }}<p>{{ .Title }}</p>{{ end }}'), '.Title');
+  // v0.17.0: dentro de range/with sólo avisamos por .Params/.Site (no existen en el item);
+  // .Title puede ser legítimo ({{ range .Pages }}) y {{ .campo }} es del propio item
+  assert.strictEqual(dotExprInsideBlock('{{ range .Pages }}<p>{{ .Title }}</p>{{ end }}'), null, '.Title en range .Pages es legítimo');
+  assert.strictEqual(dotExprInsideBlock('{{ range $faq.preguntas }}<p>{{ .pregunta }}</p>{{ end }}'), null, 'v0.17.0: {{ .campo }} del item NO es falso positivo (caso FAQ de osteo)');
+  assert.strictEqual(dotExprInsideBlock('{{ range .Params.items }}<p>{{ .Params.texto }}</p>{{ end }}'), '.Params.texto', 'issue #7: .Params dentro de range SÍ avisa');
   assert.strictEqual(dotExprInsideBlock('{{ range $i, $item := .Params.items }}{{ $item }}{{ end }}'), null);
   assert.strictEqual(dotExprInsideBlock('{{ with .Params.x }}{{ .Params.y }}{{ end }}'), '.Params.y');
   assert.strictEqual(dotExprInsideBlock('{{ if .Params.ok }}<p>{{ .Params.dentro }}</p>{{ end }}'), null, 'if no cambia el dot');
