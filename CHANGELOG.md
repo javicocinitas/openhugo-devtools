@@ -2,6 +2,16 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.17.0] - 2026-12-24 — Estructura fiel (rama `estructura-fiel`): la vista conserva la indentación original y el diff sólo muestra lo editado
+
+### Cambiado
+- **La vista HTML plano de Estructura ya NO re-indenta a 2 espacios:** cada nodo se sirve con el whitespace original de su hueco en el archivo (`leadOf` en `serializeNode`). Antes, al editar una sola línea, el diff salía **todo en rojo/verde** y el apply reescribía la sección entera (miedo a aplicar + ruido en git). Ahora el diff muestra sólo las líneas realmente cambiadas y el resto del archivo queda **byte-idéntico** tras el apply. El apply sin tocar ya era byte-idéntico; ahora también lo es con ediciones mínimas.
+- **`dotExprInsideBlock` ya no da falso positivo** con `{{ .campo }}` del item del bucle (p. ej. `{{ .pregunta }}` dentro del `{{ range }}` del FAQ salía como warning rojo en secciones como contacto). Dentro de `{{ range }}/{{ with }}` sólo avisa por `.Params`/`.Site`, que nunca existen en el item; `.Title`/`.Content` pueden ser legítimos (`{{ range .Pages }}`). El render check post-apply sigue siendo la guarda real.
+
+### Tests
+- 2 nuevos en `test/estructura-fiel.test.js` (indentación original conservada; E2E: envolver un `{{ partial }}` en un div con indentación irregular → diff sólo el wrap + marcador, resto byte-idéntico, `warnings: []`) + 1 ajustado en `structure.test.js` (nueva regla de `dotExprInsideBlock`). **165 en verde.**
+- E2E curl sobre osteo con la rama (puerto 3001): `/structure` de dv=94 sirve la línea del pin con sus 8 espacios originales; dryRun envolviendo `icono_pin` en `<div class="wrap-pin">` → 200, `assignedDvs:["129"]`, `warnings:[]`, diff = sólo el wrap (3 `+` / 1 `−`) + marcador.
+
 ## [0.16.0] - 2026-12-23 — Estructura fiable (rama `estructura-fiable`): dv pegados se reasignan, nodos nuevos reciben dv, save anclado por ancestro, `/assign-all`
 
 ### Corregido (bugs cazados en osteo, reproducidos con curl antes de tocar nada)
