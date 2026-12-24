@@ -2,6 +2,14 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.19.2] - 2026-12-24 — Fix del caret "loco" introducido en v0.19.0 (rama `ui-caret-fix`)
+
+### Corregido
+- **Regresión del caret en las cajas de código (Estilo y Estructura):** en v0.19.0 el `padding` se puso en `.vi-code-wrap`, pero el pre del highlight es `absolute inset:0` (cubre también ese padding) y el textarea va en flujo (empieza después) → texto pintado y caret real desalineados 10 px; al escribir el cursor parecía saltar. Fix: el wrap vuelve **sin padding** y el `padding: 8px 10px 6px` pasa a los propios hijos (pre + textarea), con **`scrollbar-gutter: stable`** en ambos para que la scrollbar tampoco desfase. Verificado en Chromium real: desfase 0 en ambas pestañas y, tras escribir 20/30 caracteres, el caret queda exactamente al final.
+
+### Tests
+- Assert nuevo en `test/estructura-color.test.js` (wrap sin `padding:`, `scrollbar-gutter: stable`, padding en los hijos). **172 en verde.**
+
 ## [0.19.1] - 2026-12-24 — Ajustes de UI del panel (rama `ui-ajustes`)
 
 ### Cambiado
