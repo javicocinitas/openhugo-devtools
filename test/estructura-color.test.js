@@ -24,18 +24,28 @@ test('cliente servido: editor de Estructura con pre de resaltado y paleta sx-*',
   // bloques de control en violeta, plantillas en ámbar, tags en azul
   assert.ok(/sx-block\s*\{\s*color:\s*#c084fc/.test(js), 'range/end en violeta');
   assert.ok(/sx-tpl\s*\{\s*color:\s*#fbbf24/.test(js), '{{ … }} en ámbar');
-  assert.ok(/sx-tag\s*\{\s*color:\s*#60a5fa/.test(js), 'tags HTML en azul');
+  assert.ok(/sx-tag\s*\{\s*color:\s*#bfdbfe/.test(js), 'v0.19.1: tags HTML en azul claro (más contraste)');
   // textarea transparente con caret (el texto se ve en el pre)
   assert.ok(/\.vi-textarea-emmet\s*\{[^}]*color:\s*transparent/.test(js), 'textarea transparente');
   assert.ok(/caret-color/.test(js), 'caret visible');
 });
 
-test('cliente servido: las cajas de código ya no son transparentes', () => {
+test('cliente servido: las cajas de código son opacas y SIN borde (v0.19.1)', () => {
   const js = fs.readFileSync(SRC, 'utf8');
-  assert.ok(/\.vi-code-wrap\s*\{[^}]*background:\s*#0b1220/.test(js), 'vi-code-wrap con fondo sólido');
-  assert.ok(/\.vi-code-wrap\s*\{[^}]*border:\s*1px solid/.test(js), 'vi-code-wrap con borde');
-  assert.ok(/\.vi-diff\s*\{[^}]*background:\s*#0b1220/.test(js), 'diff opaco');
-  assert.ok(/\.vi-preview\s*\{[^}]*background:\s*#0b1220/.test(js), 'preview opaca');
+  const wrap = js.match(/\.vi-code-wrap\s*\{([^}]*)\}/);
+  assert.ok(wrap && /background:\s*#0b1220/.test(wrap[1]), 'vi-code-wrap con fondo sólido');
+  assert.ok(wrap && !/border\s*:/.test(wrap[1]), 'v0.19.1: vi-code-wrap sin borde (border-radius no cuenta)');
+  for (const sel of ['.vi-diff', '.vi-preview']) {
+    const m = js.match(new RegExp(sel.replace('.', '\\.') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(m && /background:\s*#0b1220/.test(m[1]), sel + ' opaco');
+    assert.ok(m && !/border\s*:/.test(m[1]), 'v0.19.1: ' + sel + ' sin borde (border-radius no cuenta)');
+  }
+});
+
+test('cliente servido: scrollbar minimal en la gama del editor (v0.19.1)', () => {
+  const js = fs.readFileSync(SRC, 'utf8');
+  assert.ok(js.includes('::-webkit-scrollbar-thumb') && js.includes('#334155'), 'webkit thumb #334155');
+  assert.ok(/scrollbar-width:\s*thin/.test(js) && /scrollbar-color:\s*#334155/.test(js), 'Firefox thin #334155');
 });
 
 test('tokenizador: en el regex servido los comentarios van antes que las plantillas y los tags', () => {
