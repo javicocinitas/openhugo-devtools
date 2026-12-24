@@ -365,8 +365,9 @@
       .vi-body { padding: 18px 24px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
       .vi-plain { font-family: ui-monospace, monospace; font-size: 12px; color: #94a3b8; word-break: break-all; line-height: 1.5; }
       .vi-plain strong { color: #e2e8f0; font-weight: 600; }
-      /* Caja de código transparente: mismo fondo que el panel, sin borde ni padding */
-      .vi-code-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+      /* Caja de código: fondo sólido y borde (v0.19.0, rama estructura-color: antes era
+         transparente y se mezclaba con el fondo del panel / la web al aparecer cambios) */
+      .vi-code-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; background: #0b1220; border: 1px solid #334155; border-radius: 8px; padding: 0 10px 6px; }
       .vi-highlight, .vi-textarea {
         width: 100%; min-height: 150px; margin: 0; padding: 8px 0 0; /* aire bajo el selector de la cabecera */
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -423,14 +424,31 @@
       .vi-sep { border-top: 1px solid #1e293b; }
       .vi-block { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
       .vi-block-title { font-weight: 700; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
-      /* Textarea de estructura: transparente como la caja de estilo (sin caja) */
-      .vi-textarea-emmet { width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none; background: transparent; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; overflow-y: auto; resize: none; box-sizing: border-box; flex: 1; } /* v0.13.15 (#10): wrap entre tokens, sin scroll horizontal */
+      /* v0.19.0 (rama estructura-color): el editor de Estructura lleva resaltado de sintaxis
+         (pre detrás del textarea transparente, como en la pestaña Estilo). Métricas idénticas
+         en pre y textarea para que el texto quede pixel-perfecto alineado. */
+      .vi-emmet-hl, .vi-textarea-emmet {
+        width: 100%; min-height: 280px; margin: 0; padding: 8px 0 0; border: none; outline: none;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; font-weight: 400; line-height: 1.7;
+        white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; /* v0.13.15 (#10): wrap entre tokens, sin scroll horizontal */
+        box-sizing: border-box; flex: 1;
+      }
+      .vi-emmet-hl { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: #cbd5e1; }
+      .vi-textarea-emmet { position: relative; z-index: 1; background: transparent; color: transparent; caret-color: #e2e8f0; resize: none; overflow-y: auto; }
+      /* Paleta de sintaxis (fondo oscuro): HTML en azul, plantillas Hugo en ámbar,
+         bloques de control en violeta, comentarios en gris */
+      .sx-tag     { color: #60a5fa; }                    /* <div> </section> nombre y signos */
+      .sx-attr    { color: #7dd3fc; }                    /* class= href= … */
+      .sx-str     { color: #86efac; }                    /* "valor" de atributo */
+      .sx-tpl     { color: #fbbf24; }                    /* {{ .campo }} {{ $x }} {{ partial … }} */
+      .sx-block   { color: #c084fc; font-weight: 600; }   /* {{ range }} {{ end }} {{ if }} {{ with }} */
+      .sx-comment { color: #64748b; font-style: italic; } /* {{/* … */}} <!-- … --> */
       .vi-classes-toggle { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #94a3b8; cursor: pointer; white-space: nowrap; padding: 0 2px; user-select: none; }
       .vi-classes-toggle:hover { color: #e2e8f0; }
       .vi-classes-toggle input { accent-color: #3b82f6; margin: 0; }
       .vi-select { width: 100%; padding: 7px 10px; border: 1px solid #334155; border-radius: 8px; font-size: 12px; background: #1e293b; color: #e2e8f0; box-sizing: border-box; }
-      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 170px; overflow-y: auto; color: #cbd5e1; } /* v0.13.15 (#10): wrap suave */
-      .vi-diff { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #334155; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 220px; overflow-y: auto; color: #cbd5e1; } /* v0.15.0: diff antes de aplicar */
+      .vi-preview { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #475569; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 170px; overflow-y: auto; color: #cbd5e1; } /* v0.13.15 (#10): wrap suave; v0.19.0: borde más visible (fondo sólido ya) */
+      .vi-diff { margin: 0; padding: 10px 12px; background: #0b1220; border: 1px solid #475569; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; max-height: 220px; overflow-y: auto; color: #cbd5e1; } /* v0.15.0: diff antes de aplicar; v0.19.0: caja opaca con borde visible */
       .vi-diff .add { color: #34d399; }
       .vi-diff .del { color: #f87171; }
       .vi-diff .vi-block-title { font-weight: 700; font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 6px; }
@@ -510,6 +528,7 @@
         <div class="vi-tab-page" data-tab="estructura">
         <div class="vi-block">
           <div class="vi-code-wrap">
+            <pre class="vi-emmet-hl" id="vi-emmet-highlight" aria-hidden="true"></pre>
             <textarea class="vi-textarea-emmet" id="vi-emmet-input" maxlength="65536" spellcheck="false" placeholder="selecciona un elemento de la página…&#10;&#10;&lt;section&gt;&#10;  &lt;h2&gt;{{ .Params.titulo }}&lt;/h2&gt;&#10;  &lt;p&gt;texto&lt;/p&gt;&#10;&lt;/section&gt;&#10;&#10;(línea suelta tipo  sec  = emmet: Tab la expande)"></textarea>
           </div>
           <pre class="vi-preview" id="vi-emmet-html" style="display:none"></pre>
@@ -557,6 +576,7 @@
     const typoHintEl = $('#vi-typo-hint');
 
     const emmetInput = $('#vi-emmet-input');
+    const emmetHighlightEl = $('#vi-emmet-highlight'); // v0.19.0: pre de resaltado detrás del textarea
     const emmetHtmlPre = $('#vi-emmet-html');
     const btnEmmetPreview = $('#vi-emmet-preview');
     const btnEmmetApply = $('#vi-emmet-apply');
@@ -679,6 +699,71 @@
       renderHighlight(textarea.value, textarea.selectionStart);
       highlightEl.scrollTop = textarea.scrollTop;
       highlightEl.scrollLeft = textarea.scrollLeft;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* v0.19.0 (rama estructura-color): resaltado de sintaxis del editor de */
+    /* Estructura (HTML plano). Mismo mecanismo que el de clases: pre detrás */
+    /* del textarea transparente, con métricas idénticas para alinear.      */
+    /* Paleta: tags HTML en azul, atributos sky, strings verde, {{ … }}     */
+    /* ámbar, bloques de control (range/end/if…) violeta, comentarios gris */
+    /* ------------------------------------------------------------------ */
+
+    function paintTag(tag) {
+      let h = '';
+      let i = 0;
+      const open = tag.match(/^<\/?/);
+      h += `<span class="sx-tag">${escapeHtml(open ? open[0] : '<')}</span>`;
+      i = open ? open[0].length : 1;
+      const name = tag.slice(i).match(/^[a-zA-Z][\w-]*/);
+      if (name) { h += `<span class="sx-tag">${escapeHtml(name[0])}</span>`; i += name[0].length; }
+      while (i < tag.length) {
+        const rest = tag.slice(i);
+        if (rest[0] === '>') { h += '<span class="sx-tag">&gt;</span>'; break; }
+        let m = rest.match(/^\s+/);
+        if (m) { h += escapeHtml(m[0]); i += m[0].length; continue; }
+        m = rest.match(/^("[^"]*"|'[^']*')/);
+        if (m) { h += `<span class="sx-str">${escapeHtml(m[0])}</span>`; i += m[0].length; continue; }
+        m = rest.match(/^[^\s=>\/"']+/);
+        if (m) {
+          const eq = tag.slice(i + m[0].length).startsWith('=');
+          h += `<span class="sx-attr">${escapeHtml(m[0])}</span>` + (eq ? '<span class="sx-tag">=</span>' : '');
+          i += m[0].length + (eq ? 1 : 0);
+          continue;
+        }
+        h += escapeHtml(rest[0]); i++;
+      }
+      return h;
+    }
+
+    function renderEmmetHighlight(text) {
+      const re = /\{\{-?\s*\/\*[\s\S]*?\*\/\s*-?\}\}|\{\{-?[\s\S]*?-?\}\}|<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>|<[^>]*>?/g;
+      let last = 0, m, html = '';
+      while ((m = re.exec(text)) !== null) {
+        html += escapeHtml(text.slice(last, m.index));
+        const tok = m[0];
+        if (tok.startsWith('{{/*') || tok.startsWith('<!--')) {
+          html += `<span class="sx-comment">${escapeHtml(tok)}</span>`;
+        } else if (tok.startsWith('{{')) {
+          const inner = tok.replace(/^\{\{-?\s*/, '').replace(/\s*-?\}\}$/, '').trim();
+          const cls = /^(range|end|if|with|block|define|else)\b/.test(inner) ? 'sx-block' : 'sx-tpl';
+          html += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+        } else if (tok.startsWith('<')) {
+          html += paintTag(tok);
+        } else {
+          html += escapeHtml(tok);
+        }
+        last = m.index + tok.length;
+      }
+      html += escapeHtml(text.slice(last));
+      emmetHighlightEl.innerHTML = html + '\n'; // '\n' final para que el alto cuadre con el textarea
+    }
+
+    function syncEmmetHighlight() {
+      if (!emmetHighlightEl) return;
+      renderEmmetHighlight(emmetInput.value);
+      emmetHighlightEl.scrollTop = emmetInput.scrollTop;
+      emmetHighlightEl.scrollLeft = emmetInput.scrollLeft;
     }
 
     // v0.14.1: si el elemento seleccionado es un item de un bucle (matchCount>1),
@@ -1318,6 +1403,7 @@
           structRootDv = '';
           showToast((j && j.error) || 'no se pudo cargar la estructura');
         }
+        syncEmmetHighlight(); // v0.19.0: pintar el resaltado de lo servido
       } catch (err) {
         showToast('puente no disponible (puerto 3000)');
       }
@@ -1526,7 +1612,9 @@
       emmetDirty = emmetInput.value !== structLoadedText;
       if (structPreviewNodes.length || structHtmlCache) clearEmmetPreview();
       if (pendingApply) hideDiff(); // v0.15.0: editar tras el diff descarta la propuesta pendiente
+      syncEmmetHighlight(); // v0.19.0: repintar el resaltado de sintaxis
     });
+    emmetInput.addEventListener('scroll', syncEmmetHighlight); // v0.19.0: el pre sigue al textarea
 
     // Toggle "clases": recarga la estructura con/sin clases; si hay edición pendiente, avisa y no recarga
     emmetClassesChk.addEventListener('change', () => {

@@ -2,6 +2,18 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/), versionado semántico.
 
+## [0.19.0] - 2026-12-24 — Color en la pestaña Estructura (rama `estructura-color`): resaltado de sintaxis HTML + cajas de código opacas
+
+### Añadido
+- **Resaltado de sintaxis en el editor de Estructura** (HTML plano): pre de resaltado detrás del textarea transparente (misma técnica que la pestaña Estilo, con métricas idénticas y sync de scroll). Paleta sobre fondo oscuro: **tags HTML en azul** (`#60a5fa`), atributos en sky (`#7dd3fc`), valores de atributo en verde (`#86efac`), **`{{ … }}` variables en ámbar** (`#fbbf24`), **`{{ range }}/{{ end }}/{{ if }}/{{ with }}…` en violeta** (`#c084fc`), comentarios `{{/* … */}}`/`<!-- … -->` en gris itálico.
+
+### Cambiado
+- **Las cajas de código ya no son transparentes:** `.vi-code-wrap` (editor de Estilo y Estructura) pasa a fondo sólido `#0b1220` con borde `#334155`; `.vi-preview` y `.vi-diff` (la caja del diff que aparece al Aplicar) refuerzan el borde a `#475569` sobre su fondo opaco. Antes la caja transparente se mezclaba con el fondo de la web/panel.
+
+### Tests
+- 3 nuevos en `test/estructura-color.test.js` (el cliente servido trae el pre `vi-emmet-highlight`, la paleta `sx-*`, el sync de scroll y las cajas opacas; prioridad del tokenizador comentario > `{{ }}` > tag). **171 en verde.**
+- E2E en Chromium real sobre osteo (rama servida desde node_modules en la prueba): sección problemas (dv=30) → pestaña Estructura → pre pintado con `sx-tag`/`sx-tpl`/`sx-block`/`sx-attr`/`sx-str`; Aplicar → diff con fondo opaco; dryRun no escribió nada.
+
 ## [0.18.0] - 2026-12-24 — Avisos claros (rama `estructura-avisos`): variables locales no definidas y error real de Hugo en el render check
 
 ### Añadido
