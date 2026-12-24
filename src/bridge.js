@@ -2702,7 +2702,7 @@ function serveFile(req, res, absPath, contentType) {
 /* Servidor HTTP (exportable para tests)                               */
 /* ------------------------------------------------------------------ */
 
-function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetVars, componentsCss, port = 3000, host = HOST }) {
+function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetVars, componentsCss, uiCfg, port = 3000, host = HOST }) {
   const staticDirAbs = staticDir || path.resolve(path.dirname(layoutsDir), 'static');
   const contentDirAbs = contentDir || path.resolve(path.dirname(layoutsDir), 'content');
   // CSS de componentes (v0.12.0): por defecto assets/css/main.css junto a layouts/
@@ -2809,6 +2809,14 @@ function createBridge({ layoutsDir, staticDir, contentDir, emmetSnippets, emmetV
       return sendJson(res, 200, { ok: true, service: 'openhugo-devtools-bridge', port });
     }
 
+    // v0.20.0 (rama sin-boton-flotante): config de UI para el cliente — p. ej.
+    // devtools.config.json {"ui":{"floatButton":false}} quita el botón flotante
+    // (el modo inspección queda sólo con ⌥E / Alt+E). Por defecto activo.
+    if (req.method === 'GET' && url.pathname === '/ui-config') {
+      const floatButton = !(uiCfg && uiCfg.floatButton === false);
+      return sendJson(res, 200, { ok: true, floatButton });
+    }
+
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/visual-inspector.js') {
       const file = path.join(PUBLIC_DIR, 'visual-inspector.js');
       try {
@@ -2911,10 +2919,12 @@ if (require.main === module) {
   let emmetSnippets = {};
   let emmetVars = {};
   let componentsCss; // v0.12.0: components.css en devtools.config.json (default assets/css/main.css)
+  let uiCfg; // v0.20.0: sección "ui" de devtools.config.json (p. ej. floatButton: false)
   try {
     const cfg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'devtools.config.json'), 'utf8'));
     emmetSnippets = (cfg.emmet && cfg.emmet.snippets) || {};
     emmetVars = (cfg.emmet && cfg.emmet.vars) || {};
+    if (cfg.ui && typeof cfg.ui === 'object') uiCfg = cfg.ui;
     if (cfg.components && typeof cfg.components.css === 'string' && cfg.components.css.trim()) {
       componentsCss = path.resolve(projectRoot, cfg.components.css);
     }
@@ -2926,6 +2936,7 @@ if (require.main === module) {
     emmetSnippets,
     emmetVars,
     componentsCss,
+    uiCfg,
     port
   }).catch(err => {
     if (err.code === 'EADDRINUSE') {

@@ -1024,10 +1024,12 @@
 
     // Con el panel abierto, el botón se oculta (no cumple función)
     function dockButton() {
+      if (!floatBtn) return; // v0.20.0: sin botón flotante (ui.floatButton=false)
       floatBtn.style.display = 'none';
     }
 
     function undockButton() {
+      if (!floatBtn) return; // v0.20.0
       floatBtn.style.display = 'flex';
       floatBtn.style.top = '50%';
       floatBtn.style.right = '24px';
@@ -1807,7 +1809,12 @@
     /* Botón flotante                                                     */
     /* ------------------------------------------------------------------ */
 
-    const floatBtn = document.createElement('div');
+    // v0.20.0 (rama sin-boton-flotante): el botón flotante es OPCIONAL — el puente sirve
+    // GET /ui-config y, si devtools.config.json trae {"ui":{"floatButton":false}}, no
+    // se crea (el modo inspección queda sólo con ⌥E/Alt+E). Sin puente → botón por defecto.
+    let floatBtn = null;
+    function createFloatButton() {
+    floatBtn = document.createElement('div');
     floatBtn.id = FLOAT_BTN_ID;
     floatBtn.title = 'Inspector (⌥E) · panel abierto: ↑ padre, ↓ hijo (hasta body)';
     // Esfera 28x28: gradiente radial + sombras (exterior e inset) para efecto 3D;
@@ -1839,6 +1846,12 @@
       else enableInspector();
     });
     document.body.appendChild(floatBtn);
+    console.log('[visual-inspector] Botón flotante creado:', !!document.getElementById(FLOAT_BTN_ID));
+    }
+    fetch(BRIDGE_BASE + '/ui-config')
+      .then(r => r.json())
+      .then(cfg => { if (!cfg || cfg.floatButton !== false) createFloatButton(); })
+      .catch(() => createFloatButton()); // sin puente: botón por defecto
 
     /* ------------------------------------------------------------------ */
     /* Atajo Alt + E                                                      */
@@ -1909,8 +1922,7 @@
       }
     });
 
-    console.log('[visual-inspector] Botón flotante creado:', !!document.getElementById(FLOAT_BTN_ID));
-    console.log('[visual-inspector] Inicialización completa');
+    console.log('[visual-inspector] Inicialización completa (botón flotante: pendiente de /ui-config)');
   }
 
   ready(function () {
